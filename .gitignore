@@ -1,0 +1,31 @@
+node_modules
+
+# Next.js build output
+.next/
+.next/cache/
+
+# Build artifacts
+out/
+build/
+dist/
+
+# Vercel project files
+.vercel/
+
+# Turbo repo cache
+.turbo/
+
+# OS / editor junk
+.DS_Store
+Thumbs.db
+
+# Env files
+.env
+.env.local
+.env.*.local
+
+# Logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*

@@ -1,0 +1,1092 @@
+import fs from "node:fs/promises"
+import path from "node:path"
+import {
+  DEFAULT_PAYMENT_CHARGE_SETTINGS,
+  calculateEligibleRefund,
+  calculateOrderBreakdown,
+  toPaise,
+  type OrderPriceBreakdown,
+  type PaymentAndChargeSettings,
+} from "@/lib/pricing"
+import { getProducts } from "@/lib/getProducts"
+import type { StructuredAddress } from "@/lib/address"
+import { signCheckoutIntent, verifyCheckoutIntent } from "./paymentCrypto"
+
+export type OrderStatus =
+  | "PENDING_PAYMENT"
+  | "CONFIRMED"
+  | "PACKED"
+  | "OUT_FOR_DELIVERY"
+  | "DELIVERED"
+  | "CANCELLED"
+
+export type AdvancePaymentStatus =
+  | "PENDING"
+  | "PAID"
+  | "FAILED"
+  | "CANCELLED"
+  | "REFUNDED"
+
+export type OrderPaymentStatus =
+  | "PENDING"
+  | "PARTIAL_PAID"
+  | "PAID"
+  | "FULLY_PAID"
+  | "FAILED"
+  | "CANCELLED"
+  | "REFUNDED"
+
+export type OrderItemSnapshot = {
+  slug: string
+  name: string
+  price: number
+  sellingPrice?: number
+  image: string
+  qty: number
+  category?: string
+}
+
+export type PaymentTransactionRecord = {
+  id: string
+  orderId: string
+  transactionType: "PREPAID_FULL" | "COD_ADVANCE" | "COD_COLLECTION"
+  paymentMethod: string
+  gatewayTransactionId: string
+  amountPaise: number
+  amountRupees: number
+  currency: "INR"
+  status: "PAID" | "FAILED" | "CANCELLED"
+  verifiedBy:
+    | "SERVER_VERIFY"
+    | "SIGNED_WEBHOOK"
+    | "ADMIN_COLLECTION"
+    | "PAYTM_GATEWAY"
+  gateway?: "PAYTM" | "MANUAL_UPI" | "COD_ADMIN"
+  paytmOrderId?: string
+  paytmBankTxnId?: string
+  note?: string
+  createdAt: string
+}
+
+export type RefundRecord = {
+  id: string
+  orderId: string
+  originalTransactionId?: string
+  refundAmount: number
+  refundAmountPaise: number
+  cancellationFee: number
+  refundTransactionId: string
+  status: "PROCESSED"
+  reason: string
+  refundedAt: string
+}
+
+export type ServerOrderRecord = {
+  orderId: string
+  createdAt: string
+  updatedAt: string
+  currency: "INR"
+
+  items: OrderItemSnapshot[]
+  priceSnapshot: OrderPriceBreakdown
+
+  subtotal: number
+  productDiscount: number
+  couponDiscount: number
+  couponCode: string | null
+  deliveryCharge: number
+  platformFee: number
+  packagingFee: number
+  finalTotal: number
+  finalTotalPaise: number
+
+  paymentMode: "ONLINE" | "COD"
+  paymentMethod: string
+  advancePercentage: number
+  advanceAmount: number
+  advanceAmountPaise: number
+  advancePaymentStatus: AdvancePaymentStatus
+  advanceTransactionId: string | null
+  advancePaidAt: string | null
+
+  remainingCodAmount: number
+  codCollectedAmount: number
+  codCollectionMethod: string | null
+  codCollectedAt: string | null
+
+  paymentStatus: OrderPaymentStatus
+  orderStatus: OrderStatus
+  paymentFailureReason?: string | null
+
+  paytmOrderId?: string | null
+  paytmAttemptOrderIds?: string[]
+  paytmBankTxnId?: string | null
+  paytmPaymentMode?: string | null
+
+  customer: {
+    name: string
+    phone: string
+    address: string
+    addressLabel?: string
+    structuredAddress?: StructuredAddress
+    note?: string
+  }
+
+  refundRecord?: RefundRecord | null
+}
+
+type CommerceStoreFile = {
+  sequence: number
+  settings: PaymentAndChargeSettings
+  orders: ServerOrderRecord[]
+  transactions: PaymentTransactionRecord[]
+  refunds: RefundRecord[]
+  processedWebhookIds: string[]
+}
+
+const STORE_PATH = path.resolve(
+  process.cwd(),
+  "lib",
+  "data",
+  "commerce-store.json"
+)
+
+const INITIAL_STORE: CommerceStoreFile = {
+  sequence: 10000,
+  settings: DEFAULT_PAYMENT_CHARGE_SETTINGS,
+  orders: [],
+  transactions: [],
+  refunds: [],
+  processedWebhookIds: [],
+}
+
+// Simple in-process mutex queue so read-modify-write cycles are atomic
+let mutexQueue: Promise<unknown> = Promise.resolve()
+
+function withStoreLock<T>(fn: () => Promise<T>): Promise<T> {
+  const next = mutexQueue.then(fn, fn)
+  mutexQueue = next.then(
+    () => undefined,
+    () => undefined
+  )
+  return next
+}
+
+async function readStore(): Promise<CommerceStoreFile> {
+  try {
+    const raw = await fs.readFile(STORE_PATH, "utf8")
+    const parsed = JSON.parse(raw) as Partial<CommerceStoreFile>
+    return {
+      sequence: typeof parsed.sequence === "number" ? parsed.sequence : 10000,
+      settings: {
+        ...DEFAULT_PAYMENT_CHARGE_SETTINGS,
+        ...(parsed.settings || {}),
+        refundPolicy: {
+          ...DEFAULT_PAYMENT_CHARGE_SETTINGS.refundPolicy,
+          ...(parsed.settings?.refundPolicy || {}),
+        },
+      },
+      orders: Array.isArray(parsed.orders) ? parsed.orders : [],
+      transactions: Array.isArray(parsed.transactions) ? parsed.transactions : [],
+      refunds: Array.isArray(parsed.refunds) ? parsed.refunds : [],
+      processedWebhookIds: Array.isArray(parsed.processedWebhookIds)
+        ? parsed.processedWebhookIds
+        : [],
+    }
+  } catch {
+    await fs.mkdir(path.dirname(STORE_PATH), { recursive: true })
+    await fs.writeFile(STORE_PATH, JSON.stringify(INITIAL_STORE, null, 2), "utf8")
+    return structuredClone(INITIAL_STORE)
+  }
+}
+
+async function writeStore(store: CommerceStoreFile): Promise<void> {
+  await fs.mkdir(path.dirname(STORE_PATH), { recursive: true })
+  const tmpPath = `${STORE_PATH}.tmp`
+  await fs.writeFile(tmpPath, JSON.stringify(store, null, 2), "utf8")
+  await fs.rename(tmpPath, STORE_PATH)
+}
+
+export async function getPaymentChargeSettings(): Promise<PaymentAndChargeSettings> {
+  const store = await readStore()
+  return store.settings
+}
+
+export async function updatePaymentChargeSettings(
+  patch: Partial<PaymentAndChargeSettings>
+): Promise<PaymentAndChargeSettings> {
+  return withStoreLock(async () => {
+    const store = await readStore()
+    const current = store.settings
+
+    const nextCodAdvance =
+      patch.codAdvancePercentage !== undefined
+        ? Math.min(99, Math.max(1, Math.round(Number(patch.codAdvancePercentage))))
+        : current.codAdvancePercentage
+
+    const next: PaymentAndChargeSettings = {
+      ...current,
+      ...patch,
+      standardDeliveryFee: Math.max(
+        0,
+        Number(patch.standardDeliveryFee ?? current.standardDeliveryFee)
+      ),
+      freeDeliveryThreshold: Math.max(
+        0,
+        Number(patch.freeDeliveryThreshold ?? current.freeDeliveryThreshold)
+      ),
+      platformFee: Math.max(
+        0,
+        Number(patch.platformFee ?? current.platformFee)
+      ),
+      packagingFee: Math.max(
+        0,
+        Number(patch.packagingFee ?? current.packagingFee)
+      ),
+      codAdvancePercentage: nextCodAdvance,
+      codMinOrderAmount: Math.max(
+        0,
+        Number(patch.codMinOrderAmount ?? current.codMinOrderAmount)
+      ),
+      codMaxOrderAmount: Math.max(
+        0,
+        Number(patch.codMaxOrderAmount ?? current.codMaxOrderAmount)
+      ),
+      prepaidAdvancePercentage: 100,
+      paytmEnabled:
+        patch.paytmEnabled !== undefined
+          ? Boolean(patch.paytmEnabled)
+          : current.paytmEnabled,
+      manualUpiFallbackEnabled:
+        patch.manualUpiFallbackEnabled !== undefined
+          ? Boolean(patch.manualUpiFallbackEnabled)
+          : current.manualUpiFallbackEnabled,
+      pinCodeRules: Array.isArray(patch.pinCodeRules)
+        ? patch.pinCodeRules
+        : current.pinCodeRules,
+      coupons: Array.isArray(patch.coupons) ? patch.coupons : current.coupons,
+      refundPolicy: {
+        ...current.refundPolicy,
+        ...(patch.refundPolicy || {}),
+      },
+      updatedAt: new Date().toISOString(),
+    }
+
+    store.settings = next
+    await writeStore(store)
+    return next
+  })
+}
+
+export async function resolveServerItems(
+  clientItems: Array<{
+    slug: string
+    name?: string
+    price?: number
+    sellingPrice?: number
+    image?: string
+    qty: number
+    category?: string
+  }>
+): Promise<OrderItemSnapshot[]> {
+  if (!Array.isArray(clientItems) || clientItems.length === 0) {
+    throw new Error("Order must contain at least one product.")
+  }
+
+  let catalog: Awaited<ReturnType<typeof getProducts>> = []
+  try {
+    catalog = await getProducts()
+  } catch {
+    catalog = []
+  }
+
+  const catalogBySlug = new Map(catalog.map((p) => [p.slug, p]))
+
+  return clientItems.map((ci) => {
+    const qty = Math.floor(Number(ci.qty) || 0)
+    if (!ci.slug || qty <= 0) {
+      throw new Error(`Invalid item quantity for "${ci.slug || "product"}".`)
+    }
+
+    const authoritative = catalogBySlug.get(ci.slug)
+    if (authoritative && authoritative.price > 0) {
+      return {
+        slug: authoritative.slug,
+        name: authoritative.name,
+        price: authoritative.price,
+        sellingPrice: authoritative.sellingPrice,
+        image: authoritative.image,
+        qty,
+        category: authoritative.category,
+      }
+    }
+
+    // Fallback if catalog lookup temporarily unavailable (still enforces positive pricing)
+    const fallbackPrice = Number(ci.price || 0)
+    if (fallbackPrice <= 0) {
+      throw new Error(`Unable to verify price for product "${ci.slug}".`)
+    }
+    const fallbackSell =
+      ci.sellingPrice && ci.sellingPrice > 0 && ci.sellingPrice <= fallbackPrice
+        ? ci.sellingPrice
+        : undefined
+
+    return {
+      slug: ci.slug,
+      name: String(ci.name || ci.slug),
+      price: fallbackPrice,
+      sellingPrice: fallbackSell,
+      image: String(ci.image || ""),
+      qty,
+      category: ci.category,
+    }
+  })
+}
+
+export async function computeServerQuote({
+  items,
+  couponCode,
+  pinCode,
+  paymentMode,
+}: {
+  items: Array<{
+    slug: string
+    name?: string
+    price?: number
+    sellingPrice?: number
+    image?: string
+    qty: number
+    category?: string
+  }>
+  couponCode?: string | null
+  pinCode?: string | null
+  paymentMode: "ONLINE" | "COD"
+}) {
+  const [resolvedItems, settings] = await Promise.all([
+    resolveServerItems(items),
+    getPaymentChargeSettings(),
+  ])
+
+  const breakdown = calculateOrderBreakdown({
+    items: resolvedItems,
+    couponCode,
+    pinCode,
+    paymentMode,
+    settings,
+  })
+
+  return { resolvedItems, settings, breakdown }
+}
+
+export async function createPendingOrder({
+  items,
+  couponCode,
+  paymentMode,
+  paymentMethod,
+  customer,
+  existingPendingOrderId,
+}: {
+  items: Array<{
+    slug: string
+    name?: string
+    price?: number
+    sellingPrice?: number
+    image?: string
+    qty: number
+    category?: string
+  }>
+  couponCode?: string | null
+  paymentMode: "ONLINE" | "COD"
+  paymentMethod: string
+  customer: {
+    name: string
+    phone: string
+    address: string
+    addressLabel?: string
+    structuredAddress?: StructuredAddress
+    note?: string
+  }
+  existingPendingOrderId?: string | null
+}): Promise<{
+  order: ServerOrderRecord
+  paymentSession: {
+    orderId: string
+    amountRupees: number
+    amountPaise: number
+    currency: "INR"
+    paymentMode: "ONLINE" | "COD"
+    signature: string
+  }
+}> {
+  const pinCode = customer.structuredAddress?.pinCode || ""
+  const { resolvedItems, breakdown } = await computeServerQuote({
+    items,
+    couponCode,
+    pinCode,
+    paymentMode,
+  })
+
+  if (!breakdown.deliveryAvailable) {
+    throw new Error(
+      breakdown.deliveryUnavailableReason ||
+        "Delivery is unavailable at this PIN code."
+    )
+  }
+  if (paymentMode === "COD" && !breakdown.codEligible) {
+    throw new Error(
+      breakdown.codIneligibleReason ||
+        "Cash on Delivery is unavailable for this order."
+    )
+  }
+  if (paymentMode === "ONLINE" && !breakdown.prepaidEligible) {
+    throw new Error("Online prepaid payment is currently disabled.")
+  }
+
+  return withStoreLock(async () => {
+    const store = await readStore()
+    const nowIso = new Date().toISOString()
+
+    // Reuse pending order if customer retries same unconfirmed checkout session
+    if (existingPendingOrderId) {
+      const existing = store.orders.find(
+        (o) =>
+          o.orderId === existingPendingOrderId &&
+          o.orderStatus === "PENDING_PAYMENT"
+      )
+      if (existing) {
+        existing.items = resolvedItems
+        existing.priceSnapshot = breakdown
+        existing.subtotal = breakdown.totalProductPrice
+        existing.productDiscount = breakdown.productDiscount
+        existing.couponDiscount = breakdown.couponDiscount
+        existing.couponCode = breakdown.appliedCouponCode
+        existing.deliveryCharge = breakdown.deliveryCharge
+        existing.platformFee = breakdown.platformFee
+        existing.packagingFee = breakdown.packagingFee
+        existing.finalTotal = breakdown.finalTotal
+        existing.finalTotalPaise = breakdown.finalTotalPaise
+        existing.paymentMode = paymentMode
+        existing.paymentMethod = paymentMethod
+        existing.advancePercentage = breakdown.advancePercentage
+        existing.advanceAmount = breakdown.advanceAmount
+        existing.advanceAmountPaise = breakdown.advanceAmountPaise
+        existing.remainingCodAmount = breakdown.remainingCodAmount
+        existing.advancePaymentStatus = "PENDING"
+        existing.paymentStatus = "PENDING"
+        existing.paymentFailureReason = null
+        existing.customer = {
+          name: String(customer.name || "").trim(),
+          phone: String(customer.phone || "").trim(),
+          address: String(customer.address || "").trim(),
+          addressLabel: customer.addressLabel,
+          structuredAddress: customer.structuredAddress
+            ? { ...customer.structuredAddress }
+            : undefined,
+          note: customer.note?.trim() || undefined,
+        }
+        existing.updatedAt = nowIso
+        await writeStore(store)
+
+        return {
+          order: existing,
+          paymentSession: {
+            orderId: existing.orderId,
+            amountRupees: existing.advanceAmount,
+            amountPaise: existing.advanceAmountPaise,
+            currency: "INR",
+            paymentMode: existing.paymentMode,
+            signature: signCheckoutIntent({
+              orderId: existing.orderId,
+              amountPaise: existing.advanceAmountPaise,
+              currency: "INR",
+              paymentMode: existing.paymentMode,
+            }),
+          },
+        }
+      }
+    }
+
+    store.sequence += 1
+    const orderId = `KBZ-${store.sequence}`
+
+    const order: ServerOrderRecord = {
+      orderId,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      currency: "INR",
+      items: resolvedItems,
+      priceSnapshot: breakdown,
+      subtotal: breakdown.totalProductPrice,
+      productDiscount: breakdown.productDiscount,
+      couponDiscount: breakdown.couponDiscount,
+      couponCode: breakdown.appliedCouponCode,
+      deliveryCharge: breakdown.deliveryCharge,
+      platformFee: breakdown.platformFee,
+      packagingFee: breakdown.packagingFee,
+      finalTotal: breakdown.finalTotal,
+      finalTotalPaise: breakdown.finalTotalPaise,
+      paymentMode,
+      paymentMethod,
+      advancePercentage: breakdown.advancePercentage,
+      advanceAmount: breakdown.advanceAmount,
+      advanceAmountPaise: breakdown.advanceAmountPaise,
+      advancePaymentStatus: "PENDING",
+      advanceTransactionId: null,
+      advancePaidAt: null,
+      remainingCodAmount: breakdown.remainingCodAmount,
+      codCollectedAmount: 0,
+      codCollectionMethod: null,
+      codCollectedAt: null,
+      paymentStatus: "PENDING",
+      orderStatus: "PENDING_PAYMENT",
+      paymentFailureReason: null,
+      customer: {
+        name: String(customer.name || "").trim(),
+        phone: String(customer.phone || "").trim(),
+        address: String(customer.address || "").trim(),
+        addressLabel: customer.addressLabel,
+        structuredAddress: customer.structuredAddress
+          ? { ...customer.structuredAddress }
+          : undefined,
+        note: customer.note?.trim() || undefined,
+      },
+      refundRecord: null,
+    }
+
+    store.orders.unshift(order)
+    await writeStore(store)
+
+    return {
+      order,
+      paymentSession: {
+        orderId: order.orderId,
+        amountRupees: order.advanceAmount,
+        amountPaise: order.advanceAmountPaise,
+        currency: "INR",
+        paymentMode: order.paymentMode,
+        signature: signCheckoutIntent({
+          orderId: order.orderId,
+          amountPaise: order.advanceAmountPaise,
+          currency: "INR",
+          paymentMode: order.paymentMode,
+        }),
+      },
+    }
+  })
+}
+
+function locateOrderInStore(
+  store: CommerceStoreFile,
+  anyOrderId: string
+): ServerOrderRecord | undefined {
+  const clean = (anyOrderId || "").trim()
+  if (!clean) return undefined
+  return store.orders.find(
+    (o) =>
+      o.orderId === clean ||
+      o.paytmOrderId === clean ||
+      (Array.isArray(o.paytmAttemptOrderIds) &&
+        o.paytmAttemptOrderIds.includes(clean))
+  )
+}
+
+export async function findOrderByAnyId(
+  anyOrderId: string
+): Promise<ServerOrderRecord | null> {
+  const store = await readStore()
+  return locateOrderInStore(store, anyOrderId) || null
+}
+
+export async function assignPaytmAttemptOrderId({
+  orderId,
+  signature,
+}: {
+  orderId: string
+  signature: string
+}): Promise<{ order: ServerOrderRecord; paytmOrderId: string }> {
+  return withStoreLock(async () => {
+    const store = await readStore()
+    const order = locateOrderInStore(store, orderId)
+    if (!order) {
+      throw new Error(`Order "${orderId}" not found.`)
+    }
+    if (order.orderStatus === "CANCELLED") {
+      throw new Error("Cannot initiate payment for a cancelled order.")
+    }
+    if (order.advancePaymentStatus === "PAID") {
+      throw new Error("Payment is already completed for this order.")
+    }
+
+    const validSig = verifyCheckoutIntent({
+      orderId: order.orderId,
+      amountPaise: order.advanceAmountPaise,
+      currency: "INR",
+      paymentMode: order.paymentMode,
+      signature: signature || "",
+    })
+    if (!validSig) {
+      throw new Error("Invalid payment session signature.")
+    }
+
+    const existingAttempts = Array.isArray(order.paytmAttemptOrderIds)
+      ? order.paytmAttemptOrderIds
+      : []
+    const attemptIndex = existingAttempts.length + 1
+    const paytmOrderId = `${order.orderId}-P${attemptIndex}`
+
+    order.paytmOrderId = paytmOrderId
+    order.paytmAttemptOrderIds = [...existingAttempts, paytmOrderId]
+    order.updatedAt = new Date().toISOString()
+
+    await writeStore(store)
+    return { order, paytmOrderId }
+  })
+}
+
+export async function verifyAndProcessPayment({
+  orderId,
+  transactionId,
+  amountPaise,
+  currency,
+  signature,
+  outcome = "SUCCESS",
+  failureReason,
+  verifiedBy = "SERVER_VERIFY",
+  skipIntentSignature = false,
+  paytmOrderId,
+  paytmBankTxnId,
+  paytmPaymentMode,
+}: {
+  orderId: string
+  transactionId?: string
+  amountPaise: number
+  currency: string
+  signature?: string
+  outcome?: "SUCCESS" | "FAILED" | "CANCELLED"
+  failureReason?: string
+  verifiedBy?: "SERVER_VERIFY" | "SIGNED_WEBHOOK" | "PAYTM_GATEWAY"
+  skipIntentSignature?: boolean
+  paytmOrderId?: string
+  paytmBankTxnId?: string
+  paytmPaymentMode?: string
+}): Promise<{
+  order: ServerOrderRecord
+  transaction: PaymentTransactionRecord | null
+}> {
+  return withStoreLock(async () => {
+    const store = await readStore()
+    const order = locateOrderInStore(store, orderId)
+    if (!order) {
+      throw new Error(`Order "${orderId}" not found.`)
+    }
+
+    if (order.orderStatus === "CANCELLED") {
+      throw new Error("Cannot process payment for a cancelled order.")
+    }
+
+    // Verify amount & currency strictly on server
+    if (currency !== "INR") {
+      throw new Error(`Invalid currency "${currency}". Expected INR.`)
+    }
+    if (Number(amountPaise) !== order.advanceAmountPaise) {
+      throw new Error(
+        `Payment amount mismatch: expected ${order.advanceAmountPaise} paise, got ${amountPaise} paise.`
+      )
+    }
+    if (order.advanceAmountPaise > order.finalTotalPaise) {
+      throw new Error("Advance payment cannot exceed final order amount.")
+    }
+
+    if (!skipIntentSignature) {
+      const validSig = verifyCheckoutIntent({
+        orderId: order.orderId,
+        amountPaise: order.advanceAmountPaise,
+        currency: "INR",
+        paymentMode: order.paymentMode,
+        signature: signature || "",
+      })
+      if (!validSig) {
+        throw new Error("Invalid payment session signature.")
+      }
+    }
+
+    const nowIso = new Date().toISOString()
+
+    if (outcome === "FAILED" || outcome === "CANCELLED") {
+      // Do NOT confirm order or overwrite already-paid order
+      if (order.advancePaymentStatus === "PAID") {
+        throw new Error("Advance payment is already confirmed for this order.")
+      }
+
+      const failStatus = outcome === "CANCELLED" ? "CANCELLED" : "FAILED"
+      order.advancePaymentStatus = failStatus
+      order.paymentStatus = failStatus
+      order.paymentFailureReason =
+        failureReason ||
+        (outcome === "CANCELLED"
+          ? "Payment was cancelled by customer."
+          : "Payment verification failed.")
+      order.updatedAt = nowIso
+
+      const attemptTx: PaymentTransactionRecord = {
+        id: `TXN-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        orderId: order.orderId,
+        transactionType:
+          order.paymentMode === "COD" ? "COD_ADVANCE" : "PREPAID_FULL",
+        paymentMethod: order.paymentMethod,
+        gatewayTransactionId:
+          transactionId?.trim() || `${failStatus}-${Date.now()}`,
+        amountPaise: order.advanceAmountPaise,
+        amountRupees: order.advanceAmount,
+        currency: "INR",
+        status: failStatus,
+        verifiedBy,
+        gateway: verifiedBy === "PAYTM_GATEWAY" ? "PAYTM" : "MANUAL_UPI",
+        paytmOrderId: paytmOrderId || order.paytmOrderId || undefined,
+        paytmBankTxnId: paytmBankTxnId || undefined,
+        note: order.paymentFailureReason || undefined,
+        createdAt: nowIso,
+      }
+      store.transactions.unshift(attemptTx)
+      await writeStore(store)
+      return { order, transaction: attemptTx }
+    }
+
+    // SUCCESS path
+    const cleanTxId = (transactionId || "").trim()
+    if (!cleanTxId || cleanTxId.length < 6) {
+      throw new Error(
+        "Valid Transaction / UTR ID (minimum 6 characters) is required for server verification."
+      )
+    }
+
+    // Prevent duplicate payment processing on same order
+    if (order.advancePaymentStatus === "PAID") {
+      if (order.advanceTransactionId === cleanTxId) {
+        // Idempotent repeat of exact same verified transaction
+        const existingTx =
+          store.transactions.find(
+            (t) =>
+              t.orderId === order.orderId &&
+              t.gatewayTransactionId === cleanTxId
+          ) || null
+        return { order, transaction: existingTx }
+      }
+      throw new Error(
+        `Duplicate payment blocked: Order ${order.orderId} is already paid (${order.advanceTransactionId}).`
+      )
+    }
+
+    // Prevent reuse of an already-settled transaction ID on another order
+    const duplicateTxElsewhere = store.transactions.find(
+      (t) =>
+        t.status === "PAID" &&
+        t.gatewayTransactionId.toLowerCase() === cleanTxId.toLowerCase()
+    )
+    if (duplicateTxElsewhere) {
+      throw new Error(
+        `Duplicate transaction ID blocked: "${cleanTxId}" is already linked to order ${duplicateTxElsewhere.orderId}.`
+      )
+    }
+
+    order.advancePaymentStatus = "PAID"
+    order.advanceTransactionId = cleanTxId
+    order.advancePaidAt = nowIso
+    order.paymentFailureReason = null
+    if (verifiedBy === "PAYTM_GATEWAY") {
+      if (paytmOrderId) order.paytmOrderId = paytmOrderId
+      if (paytmBankTxnId) order.paytmBankTxnId = paytmBankTxnId
+      if (paytmPaymentMode) {
+        order.paytmPaymentMode = paytmPaymentMode
+        order.paymentMethod =
+          order.paymentMode === "COD"
+            ? `Cash on Delivery (${order.advancePercentage}% Advance via Paytm ${paytmPaymentMode})`
+            : `Paytm (${paytmPaymentMode})`
+      }
+    }
+    order.orderStatus = "CONFIRMED"
+    order.paymentStatus =
+      order.paymentMode === "COD" && order.remainingCodAmount > 0
+        ? "PARTIAL_PAID"
+        : "PAID"
+    order.updatedAt = nowIso
+
+    const txRecord: PaymentTransactionRecord = {
+      id: `TXN-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      orderId: order.orderId,
+      transactionType:
+        order.paymentMode === "COD" ? "COD_ADVANCE" : "PREPAID_FULL",
+      paymentMethod: order.paymentMethod,
+      gatewayTransactionId: cleanTxId,
+      amountPaise: order.advanceAmountPaise,
+      amountRupees: order.advanceAmount,
+      currency: "INR",
+      status: "PAID",
+      verifiedBy,
+      gateway: verifiedBy === "PAYTM_GATEWAY" ? "PAYTM" : "MANUAL_UPI",
+      paytmOrderId: paytmOrderId || order.paytmOrderId || undefined,
+      paytmBankTxnId: paytmBankTxnId || undefined,
+      createdAt: nowIso,
+    }
+    store.transactions.unshift(txRecord)
+    await writeStore(store)
+
+    return { order, transaction: txRecord }
+  })
+}
+
+export async function processSignedWebhook({
+  eventId,
+  orderId,
+  transactionId,
+  amountPaise,
+  currency,
+  outcome,
+  failureReason,
+}: {
+  eventId: string
+  orderId: string
+  transactionId?: string
+  amountPaise: number
+  currency: string
+  outcome: "SUCCESS" | "FAILED" | "CANCELLED"
+  failureReason?: string
+}) {
+  if (!eventId || !orderId) {
+    throw new Error("Webhook payload requires eventId and orderId.")
+  }
+
+  // Check replay protection first inside lock
+  const alreadyProcessed = await withStoreLock(async () => {
+    const store = await readStore()
+    if (store.processedWebhookIds.includes(eventId)) {
+      return true
+    }
+    return false
+  })
+
+  if (alreadyProcessed) {
+    const store = await readStore()
+    const order = store.orders.find((o) => o.orderId === orderId) || null
+    return { replayed: true, order }
+  }
+
+  const result = await verifyAndProcessPayment({
+    orderId,
+    transactionId,
+    amountPaise,
+    currency,
+    outcome,
+    failureReason,
+    verifiedBy: "SIGNED_WEBHOOK",
+    skipIntentSignature: true,
+  })
+
+  await withStoreLock(async () => {
+    const store = await readStore()
+    if (!store.processedWebhookIds.includes(eventId)) {
+      store.processedWebhookIds.push(eventId)
+      await writeStore(store)
+    }
+  })
+
+  return { replayed: false, order: result.order, transaction: result.transaction }
+}
+
+export async function collectCodRemaining({
+  orderId,
+  collectedAmount,
+  collectionMethod,
+  note,
+}: {
+  orderId: string
+  collectedAmount: number
+  collectionMethod: "Cash" | "UPI"
+  note?: string
+}): Promise<{
+  order: ServerOrderRecord
+  transaction: PaymentTransactionRecord
+}> {
+  return withStoreLock(async () => {
+    const store = await readStore()
+    const order = store.orders.find((o) => o.orderId === orderId)
+    if (!order) {
+      throw new Error(`Order "${orderId}" not found.`)
+    }
+    if (order.paymentMode !== "COD") {
+      throw new Error("COD collection applies only to Cash on Delivery orders.")
+    }
+    if (order.advancePaymentStatus !== "PAID") {
+      throw new Error("Cannot collect COD before the advance payment is verified.")
+    }
+    if (order.orderStatus === "CANCELLED") {
+      throw new Error("Cannot collect COD for a cancelled order.")
+    }
+    if (order.remainingCodAmount <= 0) {
+      throw new Error("Remaining COD balance is already ₹0 (Fully Paid).")
+    }
+
+    const amount = Math.round(Number(collectedAmount) || 0)
+    if (amount <= 0 || amount > order.remainingCodAmount) {
+      throw new Error(
+        `Collected amount must be between ₹1 and ₹${order.remainingCodAmount}.`
+      )
+    }
+
+    if (!store.settings.allowPartialCodCollection && amount !== order.remainingCodAmount) {
+      throw new Error(
+        `Partial COD collection is disabled. Full remaining ₹${order.remainingCodAmount} must be collected.`
+      )
+    }
+
+    const nowIso = new Date().toISOString()
+    order.codCollectedAmount += amount
+    order.remainingCodAmount = Math.max(0, order.remainingCodAmount - amount)
+    order.codCollectionMethod = collectionMethod
+    order.codCollectedAt = nowIso
+
+    if (order.remainingCodAmount === 0) {
+      order.paymentStatus = "FULLY_PAID"
+      if (order.orderStatus !== "DELIVERED") {
+        order.orderStatus = "DELIVERED"
+      }
+    } else {
+      order.paymentStatus = "PARTIAL_PAID"
+    }
+    order.updatedAt = nowIso
+
+    const txRecord: PaymentTransactionRecord = {
+      id: `TXN-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      orderId: order.orderId,
+      transactionType: "COD_COLLECTION",
+      paymentMethod: `COD Collection (${collectionMethod})`,
+      gatewayTransactionId: `COD-COL-${order.orderId}-${Date.now()}`,
+      amountPaise: toPaise(amount),
+      amountRupees: amount,
+      currency: "INR",
+      status: "PAID",
+      verifiedBy: "ADMIN_COLLECTION",
+      note: note?.trim() || undefined,
+      createdAt: nowIso,
+    }
+
+    // Keep original advance transaction untouched; append collection audit record
+    store.transactions.unshift(txRecord)
+    await writeStore(store)
+
+    return { order, transaction: txRecord }
+  })
+}
+
+export async function updateOrderDeliveryStatus({
+  orderId,
+  orderStatus,
+}: {
+  orderId: string
+  orderStatus: OrderStatus
+}): Promise<ServerOrderRecord> {
+  return withStoreLock(async () => {
+    const store = await readStore()
+    const order = store.orders.find((o) => o.orderId === orderId)
+    if (!order) {
+      throw new Error(`Order "${orderId}" not found.`)
+    }
+    if (orderStatus === "DELIVERED" && order.paymentMode === "COD" && order.remainingCodAmount > 0) {
+      throw new Error(
+        `Collect remaining ₹${order.remainingCodAmount} COD before marking order DELIVERED.`
+      )
+    }
+    order.orderStatus = orderStatus
+    order.updatedAt = new Date().toISOString()
+    await writeStore(store)
+    return order
+  })
+}
+
+export async function cancelAndRefundOrder({
+  orderId,
+  reason,
+}: {
+  orderId: string
+  reason?: string
+}): Promise<{ order: ServerOrderRecord; refund: RefundRecord | null }> {
+  return withStoreLock(async () => {
+    const store = await readStore()
+    const order = store.orders.find((o) => o.orderId === orderId)
+    if (!order) {
+      throw new Error(`Order "${orderId}" not found.`)
+    }
+    if (order.orderStatus === "CANCELLED") {
+      return { order, refund: order.refundRecord || null }
+    }
+    if (order.orderStatus === "DELIVERED") {
+      throw new Error("Delivered orders require manual support return review.")
+    }
+
+    const nowIso = new Date().toISOString()
+    const paidOnlineAmount =
+      (order.advancePaymentStatus === "PAID" ? order.advanceAmount : 0) +
+      order.codCollectedAmount
+
+    let refund: RefundRecord | null = null
+
+    if (paidOnlineAmount > 0) {
+      const eligibility = calculateEligibleRefund({
+        paidAmount: paidOnlineAmount,
+        createdAt: order.createdAt,
+        policy: store.settings.refundPolicy,
+      })
+
+      if (
+        order.paymentMode === "COD" &&
+        !store.settings.refundPolicy.codAdvanceRefundable &&
+        order.codCollectedAmount === 0
+      ) {
+        // Explicit policy note if admin disabled COD advance refund
+        refund = null
+      } else if (eligibility.eligible) {
+        refund = {
+          id: `REF-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+          orderId: order.orderId,
+          originalTransactionId: order.advanceTransactionId || undefined,
+          refundAmount: eligibility.refundAmount,
+          refundAmountPaise: toPaise(eligibility.refundAmount),
+          cancellationFee: eligibility.feeDeducted,
+          refundTransactionId: `RFND-${order.orderId}-${Date.now()}`,
+          status: "PROCESSED",
+          reason: reason?.trim() || eligibility.reason,
+          refundedAt: nowIso,
+        }
+        store.refunds.unshift(refund)
+        order.advancePaymentStatus = "REFUNDED"
+        order.paymentStatus = "REFUNDED"
+      }
+    } else {
+      order.paymentStatus = "CANCELLED"
+    }
+
+    order.orderStatus = "CANCELLED"
+    order.refundRecord = refund
+    order.updatedAt = nowIso
+    // Original payment transactions in store.transactions are NEVER deleted!
+    await writeStore(store)
+    return { order, refund }
+  })
+}
+
+export async function listOrders(filterIds?: string[]): Promise<{
+  orders: ServerOrderRecord[]
+  transactions: PaymentTransactionRecord[]
+  refunds: RefundRecord[]
+}> {
+  const store = await readStore()
+  const orders =
+    filterIds && filterIds.length > 0
+      ? store.orders.filter((o) => filterIds.includes(o.orderId))
+      : store.orders
+  return {
+    orders,
+    transactions: store.transactions,
+    refunds: store.refunds,
+  }
+}

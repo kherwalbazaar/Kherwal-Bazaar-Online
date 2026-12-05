@@ -1,0 +1,176 @@
+{
+  "sequence": 10001,
+  "settings": {
+    "deliveryEnabled": true,
+    "standardDeliveryFee": 49,
+    "freeDeliveryThreshold": 999,
+    "defaultEstimatedDelivery": "2-4 business days",
+    "pinCodeRules": [
+      {
+        "pinCode": "757036",
+        "region": "Bahanada / Khunta, Mayurbhanj",
+        "fee": 30,
+        "available": true,
+        "allowFreeDelivery": true,
+        "estimatedDays": "1-2 business days"
+      },
+      {
+        "pinCode": "757001",
+        "region": "Baripada, Mayurbhanj",
+        "fee": 40,
+        "available": true,
+        "allowFreeDelivery": true,
+        "estimatedDays": "1-2 business days"
+      }
+    ],
+    "platformFeeEnabled": true,
+    "platformFee": 5,
+    "packagingFeeEnabled": true,
+    "packagingFee": 10,
+    "codEnabled": true,
+    "codAdvancePercentage": 20,
+    "codMinOrderAmount": 0,
+    "codMaxOrderAmount": 0,
+    "allowPartialCodCollection": false,
+    "prepaidEnabled": true,
+    "prepaidAdvancePercentage": 100,
+    "coupons": [
+      {
+        "code": "KHERWAL50",
+        "type": "FLAT",
+        "value": 50,
+        "minOrderAmount": 299,
+        "active": true,
+        "description": "Flat ₹50 off on orders ₹299+"
+      },
+      {
+        "code": "SAVE10",
+        "type": "PERCENT",
+        "value": 10,
+        "maxDiscount": 150,
+        "minOrderAmount": 499,
+        "active": true,
+        "description": "10% off up to ₹150 on orders ₹499+"
+      }
+    ],
+    "refundPolicy": {
+      "codAdvanceRefundable": true,
+      "fullRefundWindowHours": 24,
+      "cancellationFeePercent": 0,
+      "policyNote": "Advance COD payments and prepaid amounts are eligible for refund upon valid cancellation prior to dispatch."
+    },
+    "updatedAt": "2026-01-01T00:00:00.000Z"
+  },
+  "orders": [
+    {
+      "orderId": "KBZ-10001",
+      "createdAt": "2026-12-04T12:35:59.775Z",
+      "updatedAt": "2026-12-04T12:37:23.724Z",
+      "currency": "INR",
+      "items": [
+        {
+          "slug": "plain-futa-saree-1",
+          "name": "Traditional Pink Lumang Futa saree",
+          "price": 600,
+          "sellingPrice": 420,
+          "image": "https://ik.imagekit.io/kherwalbazaar/KHERWAL%20BAZAAR/SAREE/Sarees.jpg?updatedAt=1765714006318",
+          "qty": 1,
+          "category": "women"
+        }
+      ],
+      "priceSnapshot": {
+        "totalProductPrice": 600,
+        "productDiscount": 180,
+        "subtotalAfterProductDiscount": 420,
+        "couponDiscount": 0,
+        "appliedCouponCode": null,
+        "couponMessage": null,
+        "subtotalAfterDiscount": 420,
+        "deliveryCharge": 49,
+        "freeDeliveryApplied": false,
+        "freeDeliveryThreshold": 999,
+        "amountForFreeDelivery": 579,
+        "estimatedDelivery": "2-4 business days",
+        "deliveryAvailable": true,
+        "deliveryUnavailableReason": null,
+        "platformFee": 5,
+        "packagingFee": 10,
+        "finalTotal": 484,
+        "finalTotalPaise": 48400,
+        "totalSavings": 180,
+        "paymentMode": "ONLINE",
+        "advancePercentage": 100,
+        "advanceAmount": 484,
+        "advanceAmountPaise": 48400,
+        "remainingCodAmount": 0,
+        "remainingCodAmountPaise": 0,
+        "codEligible": true,
+        "codIneligibleReason": null,
+        "prepaidEligible": true
+      },
+      "subtotal": 600,
+      "productDiscount": 180,
+      "couponDiscount": 0,
+      "couponCode": null,
+      "deliveryCharge": 49,
+      "platformFee": 5,
+      "packagingFee": 10,
+      "finalTotal": 484,
+      "finalTotalPaise": 48400,
+      "paymentMode": "ONLINE",
+      "paymentMethod": "UPI / PhonePe / GPay",
+      "advancePercentage": 100,
+      "advanceAmount": 484,
+      "advanceAmountPaise": 48400,
+      "advancePaymentStatus": "FAILED",
+      "advanceTransactionId": null,
+      "advancePaidAt": null,
+      "remainingCodAmount": 0,
+      "codCollectedAmount": 0,
+      "codCollectionMethod": null,
+      "codCollectedAt": null,
+      "paymentStatus": "FAILED",
+      "orderStatus": "PENDING_PAYMENT",
+      "paymentFailureReason": "Payment verification failed.",
+      "customer": {
+        "name": "Kherwal Bazaar",
+        "phone": "9583252256",
+        "address": "Bahanada, Khunta, Mayurbhanj, Odisha, PIN 757104, India",
+        "addressLabel": "Work",
+        "structuredAddress": {
+          "countryId": "IN",
+          "countryName": "India",
+          "stateId": "IN-21",
+          "stateName": "Odisha",
+          "districtId": "IN-D-365",
+          "districtName": "Mayurbhanj",
+          "blockId": "IN-B-3499",
+          "blockName": "Khunta",
+          "blockLgdCode": "3499",
+          "village": "Bahanada",
+          "fullAddress": "",
+          "pinCode": "757104"
+        }
+      },
+      "refundRecord": null
+    }
+  ],
+  "transactions": [
+    {
+      "id": "TXN-1796387843724-885",
+      "orderId": "KBZ-10001",
+      "transactionType": "PREPAID_FULL",
+      "paymentMethod": "UPI / PhonePe / GPay",
+      "gatewayTransactionId": "FAILED-1796387843724",
+      "amountPaise": 48400,
+      "amountRupees": 484,
+      "currency": "INR",
+      "status": "FAILED",
+      "verifiedBy": "SERVER_VERIFY",
+      "note": "Payment verification failed.",
+      "createdAt": "2026-12-04T12:37:23.724Z"
+    }
+  ],
+  "refunds": [],
+  "processedWebhookIds": []
+}
