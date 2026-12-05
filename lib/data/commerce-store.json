@@ -5,24 +5,7 @@
     "standardDeliveryFee": 49,
     "freeDeliveryThreshold": 999,
     "defaultEstimatedDelivery": "2-4 business days",
-    "pinCodeRules": [
-      {
-        "pinCode": "757036",
-        "region": "Bahanada / Khunta, Mayurbhanj",
-        "fee": 30,
-        "available": true,
-        "allowFreeDelivery": true,
-        "estimatedDays": "1-2 business days"
-      },
-      {
-        "pinCode": "757001",
-        "region": "Baripada, Mayurbhanj",
-        "fee": 40,
-        "available": true,
-        "allowFreeDelivery": true,
-        "estimatedDays": "1-2 business days"
-      }
-    ],
+    "pinCodeRules": [],
     "platformFeeEnabled": true,
     "platformFee": 5,
     "packagingFeeEnabled": true,
@@ -36,38 +19,20 @@
     "prepaidAdvancePercentage": 100,
     "paytmEnabled": true,
     "manualUpiFallbackEnabled": true,
-    "coupons": [
-      {
-        "code": "KHERWAL50",
-        "type": "FLAT",
-        "value": 50,
-        "minOrderAmount": 299,
-        "active": true,
-        "description": "Flat ₹50 off on orders ₹299+"
-      },
-      {
-        "code": "SAVE10",
-        "type": "PERCENT",
-        "value": 10,
-        "maxDiscount": 150,
-        "minOrderAmount": 499,
-        "active": true,
-        "description": "10% off up to ₹150 on orders ₹499+"
-      }
-    ],
+    "coupons": [],
     "refundPolicy": {
       "codAdvanceRefundable": true,
       "fullRefundWindowHours": 24,
       "cancellationFeePercent": 0,
-      "policyNote": "Advance COD payments and prepaid amounts are eligible for refund upon valid cancellation prior to dispatch."
+      "policyNote": "Refundable per store cancellation policy."
     },
-    "updatedAt": "2026-01-01T00:00:00.000Z"
+    "updatedAt": "2026-12-05T13:28:56.943709+00:00"
   },
   "orders": [
     {
       "orderId": "KBZ-10001",
       "createdAt": "2026-12-04T12:35:59.775Z",
-      "updatedAt": "2026-12-04T12:37:23.724Z",
+      "updatedAt": "2026-12-05T14:17:19.255Z",
       "currency": "INR",
       "items": [
         {
@@ -131,8 +96,8 @@
       "codCollectedAmount": 0,
       "codCollectionMethod": null,
       "codCollectedAt": null,
-      "paymentStatus": "FAILED",
-      "orderStatus": "PENDING_PAYMENT",
+      "paymentStatus": "CANCELLED",
+      "orderStatus": "CANCELLED",
       "paymentFailureReason": "Payment verification failed.",
       "customer": {
         "name": "Kherwal Bazaar",
@@ -198,8 +163,74 @@
         "fullAddress": "",
         "pinCode": "757019"
       },
+      "savedAddresses": [
+        {
+          "id": "addr-1796123277291-674",
+          "label": "Work",
+          "recipientName": "Kherwal Bazaar",
+          "phone": "9583252256",
+          "structuredAddress": {
+            "countryId": "IN",
+            "countryName": "India",
+            "stateId": "IN-21",
+            "stateName": "Odisha",
+            "districtId": "IN-D-365",
+            "districtName": "Mayurbhanj",
+            "blockId": "IN-B-3499",
+            "blockName": "Khunta",
+            "blockLgdCode": "3499",
+            "village": "Bahanada",
+            "fullAddress": "",
+            "pinCode": "757104"
+          },
+          "formattedAddress": "Bahanada, Khunta, Mayurbhanj, Odisha, PIN 757104, India",
+          "isDefault": true,
+          "createdAt": "2026-12-01T11:07:57.291Z"
+        },
+        {
+          "id": "addr-1796123108044",
+          "label": "Home",
+          "recipientName": "",
+          "phone": "9583252256",
+          "structuredAddress": {
+            "countryId": "IN",
+            "countryName": "India",
+            "stateId": "IN-21",
+            "stateName": "Odisha",
+            "districtId": "IN-D-365",
+            "districtName": "Mayurbhanj",
+            "blockId": "IN-B-3499",
+            "blockName": "Khunta",
+            "blockLgdCode": "3499",
+            "village": "Jamasuli",
+            "fullAddress": "",
+            "pinCode": "757104"
+          },
+          "formattedAddress": "Jamasuli, Khunta, Mayurbhanj, Odisha, PIN 757104, India",
+          "isDefault": false,
+          "createdAt": "2026-12-01T11:05:08.044Z"
+        }
+      ],
+      "garmentSizes": {
+        "topShirt": "",
+        "bottomTrouser": "",
+        "footwear": "",
+        "notes": ""
+      },
+      "refundPreference": {
+        "method": "UPI",
+        "upiId": "",
+        "accountHolder": "",
+        "accountNumber": "",
+        "ifsc": ""
+      },
+      "appLanguage": "en",
+      "notificationPrefs": {
+        "orderUpdates": true,
+        "offersAndPromos": true
+      },
       "createdAt": "2026-12-05T11:49:17.425Z",
-      "updatedAt": "2026-12-05T11:49:17.425Z"
+      "updatedAt": "2026-12-05T14:10:30.021Z"
     }
   ],
   "processedWebhookIds": []

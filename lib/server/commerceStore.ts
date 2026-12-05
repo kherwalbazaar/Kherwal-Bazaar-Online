@@ -1304,7 +1304,13 @@ export async function upsertCustomerProfile(input: {
     return nextRecord
   })
 
-  await syncCustomerProfileToExternalDbs(saved)
+  const syncResult = await syncCustomerProfileToExternalDbs(saved)
+  if (!syncResult.supabaseOk) {
+    console.error(
+      "[commerceStore] Supabase customer sync failed:",
+      syncResult.supabaseError
+    )
+  }
   return saved
 }
 

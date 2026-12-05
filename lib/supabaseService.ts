@@ -232,33 +232,97 @@ export async function fetchSupabaseCustomerByIdentity(identity: {
 
 export async function upsertSupabaseCustomer(
   payload: SupabaseCustomerPayload
-): Promise<{ ok: boolean; error?: string }> {
-  if (!supabase) return { ok: false, error: describeSupabaseError(null) }
-
-  const extended = {
-    ...payload,
-    updated_at: payload.updated_at || new Date().toISOString(),
+): Promise<{ ok: boolean; error?: string; data?: SupabaseCustomerPayload }> {
+  if (!supabase) {
+    const errMsg = describeSupabaseError(null)
+    console.error("[Supabase] Cannot upsert online_customers:", errMsg)
+    return { ok: false, error: errMsg }
   }
 
-  const { error } = await supabase
-    .from("online_customers")
-    .upsert(extended, { onConflict: "phone_or_key" })
+  try {
+    const nowIso = new Date().toISOString()
+    const cleanKey = String(payload.phone_or_key || "").trim()
+    const cleanName = String(payload.name || "").trim() || "Kherwal Member"
+    if (!cleanKey) {
+      const msg = "phone_or_key is required for online_customers upsert."
+      console.error("[Supabase] Validation error:", msg, payload)
+      return { ok: false, error: msg }
+    }
 
-  if (!error) return { ok: true }
+    const extended: SupabaseCustomerPayload = {
+      phone_or_key: cleanKey,
+      uid: payload.uid || null,
+      name: cleanName,
+      phone: payload.phone || "",
+      email: payload.email ? payload.email.trim().toLowerCase() : null,
+      photo_url: payload.photo_url || null,
+      auth_provider: payload.auth_provider || null,
+      address: payload.address || "",
+      structured_address: payload.structured_address ?? null,
+      saved_addresses: Array.isArray(payload.saved_addresses)
+        ? payload.saved_addresses
+        : [],
+      garment_sizes: payload.garment_sizes ?? {},
+      refund_preference: payload.refund_preference ?? {},
+      app_language: payload.app_language || "en",
+      notification_prefs: payload.notification_prefs ?? {
+        orderUpdates: true,
+        offersAndPromos: true,
+      },
+      updated_at: payload.updated_at || nowIso,
+    }
 
-  // Graceful fallback to base schema if new columns aren't migrated yet
-  const { error: baseErr } = await supabase.from("online_customers").upsert(
-    {
-      phone_or_key: payload.phone_or_key,
-      name: payload.name,
+    const { data, error } = await supabase
+      .from("online_customers")
+      .upsert(extended, { onConflict: "phone_or_key" })
+      .select()
+      .maybeSingle()
+
+    if (!error) {
+      return { ok: true, data: (data as SupabaseCustomerPayload) || extended }
+    }
+
+    console.error("[Supabase] Extended upsert into online_customers failed:", {
+      code: error.code,
+      message: error.message,
+      details: error.details,
+      hint: error.hint,
+      phone_or_key: cleanKey,
+    })
+
+    // Graceful fallback to base columns only if schema hasn't been migrated yet
+    const baseRow = {
+      phone_or_key: cleanKey,
+      name: cleanName,
       phone: payload.phone || "",
       address: payload.address || "",
       updated_at: extended.updated_at,
-    },
-    { onConflict: "phone_or_key" }
-  )
-  if (baseErr) return { ok: false, error: describeSupabaseError(baseErr) }
-  return { ok: true }
+    }
+
+    const { data: baseData, error: baseErr } = await supabase
+      .from("online_customers")
+      .upsert(baseRow, { onConflict: "phone_or_key" })
+      .select()
+      .maybeSingle()
+
+    if (baseErr) {
+      const formatted = describeSupabaseError(baseErr)
+      console.error("[Supabase] Base upsert into online_customers failed:", {
+        code: baseErr.code,
+        message: baseErr.message,
+        details: baseErr.details,
+        hint: baseErr.hint,
+        phone_or_key: cleanKey,
+      })
+      return { ok: false, error: formatted }
+    }
+
+    return { ok: true, data: (baseData as SupabaseCustomerPayload) || extended }
+  } catch (err) {
+    const formatted = describeSupabaseError(err)
+    console.error("[Supabase] Unexpected exception in upsertSupabaseCustomer:", err)
+    return { ok: false, error: formatted }
+  }
 }
 
 export async function fetchSupabaseSettings(

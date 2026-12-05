@@ -490,30 +490,65 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       cleanUid ||
       cleanName.toLowerCase().replace(/[^a-z0-9]+/g, "_")
 
-    void fetch("/api/customers", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    }).catch(() => {
-      // Non-blocking; retry on next profile change if offline
-    })
+    void (async () => {
+      let apiOk = false
+      let sbOk = false
+      try {
+        const res = await fetch("/api/customers", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        })
+        if (!res.ok) {
+          const errBody = await res.text().catch(() => "")
+          console.error(
+            `[ProfileSync] POST /api/customers failed (HTTP ${res.status}):`,
+            errBody
+          )
+        } else {
+          apiOk = true
+        }
+      } catch (err) {
+        console.error("[ProfileSync] Network error calling /api/customers:", err)
+      }
 
-    void upsertSupabaseCustomer({
-      phone_or_key: customerKey,
-      uid: cleanUid || null,
-      name: payload.name,
-      phone: phone10 || cleanPhone,
-      email: cleanEmail ? cleanEmail.toLowerCase() : null,
-      photo_url: cleanPhoto || null,
-      auth_provider: cleanProvider,
-      address: cleanAddress,
-      structured_address: profile.structuredAddress ?? null,
-      saved_addresses: savedAddresses,
-      garment_sizes: garmentSizes,
-      refund_preference: refundPreference,
-      app_language: appLanguage,
-      notification_prefs: notificationPrefs,
-    })
+      try {
+        const sbRes = await upsertSupabaseCustomer({
+          phone_or_key: customerKey,
+          uid: cleanUid || null,
+          name: payload.name,
+          phone: phone10 || cleanPhone,
+          email: cleanEmail ? cleanEmail.toLowerCase() : null,
+          photo_url: cleanPhoto || null,
+          auth_provider: cleanProvider,
+          address: cleanAddress,
+          structured_address: profile.structuredAddress ?? null,
+          saved_addresses: savedAddresses,
+          garment_sizes: garmentSizes,
+          refund_preference: refundPreference,
+          app_language: appLanguage,
+          notification_prefs: notificationPrefs,
+        })
+        if (!sbRes.ok) {
+          console.error(
+            "[ProfileSync] Direct Supabase online_customers upsert failed:",
+            sbRes.error
+          )
+        } else {
+          sbOk = true
+        }
+      } catch (err) {
+        console.error(
+          "[ProfileSync] Exception during Supabase online_customers upsert:",
+          err
+        )
+      }
+
+      if (!apiOk && !sbOk) {
+        // Allow retry if both paths failed
+        lastSyncedProfileKeyRef.current = ""
+      }
+    })()
 
     void syncFirebaseCustomerProfile(payload)
   }, [

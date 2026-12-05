@@ -86,6 +86,7 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ ok: true, customer }, { status: 200 })
   } catch (err) {
+    console.error("POST /api/customers failed:", err)
     const message =
       err instanceof Error ? err.message : "Failed to save customer profile"
     return NextResponse.json({ error: message }, { status: 500 })

@@ -5,14 +5,66 @@ import {
   type User,
 } from "@supabase/supabase-js"
 
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() || ""
-const supabaseAnonKey =
+const DEFAULT_SUPABASE_URL = "https://fwzdgblpujqddqdlhpdr.supabase.co"
+const DEFAULT_SUPABASE_ANON_KEY =
+  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZ3emRnYmxwdWpxZGRxZGxocGRyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTY0NzQwODEsImV4cCI6MjExMjA1MDA4MX0.dRcRSBCyp7MmV7qxBa3ruCo2w8aPtPbOU_smbmyZtGo"
+
+const envUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() || ""
+const envKey =
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim() ||
   process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim() ||
   ""
 
+const supabaseUrl = envUrl || DEFAULT_SUPABASE_URL
+const supabaseAnonKey = envKey || DEFAULT_SUPABASE_ANON_KEY
+
+function getJwtProjectRef(jwt: string): string | null {
+  try {
+    const parts = jwt.split(".")
+    if (parts.length !== 3) return null
+    const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/")
+    const json =
+      typeof atob === "function"
+        ? atob(base64)
+        : Buffer.from(base64, "base64").toString("utf8")
+    const parsed = JSON.parse(json) as { ref?: string }
+    return parsed.ref || null
+  } catch {
+    return null
+  }
+}
+
+function validateUrlAndKeyMatch(url: string, key: string): void {
+  if (!envUrl || !envKey) {
+    console.warn(
+      "[Supabase] NEXT_PUBLIC_SUPABASE_URL or NEXT_PUBLIC_SUPABASE_ANON_KEY missing in env; using project fwzdgblpujqddqdlhpdr fallback."
+    )
+  }
+  try {
+    const hostRef = new URL(url).hostname.split(".")[0]
+    const jwtRef = getJwtProjectRef(key)
+    if (jwtRef && hostRef && jwtRef !== hostRef) {
+      console.error(
+        `[Supabase] Configuration mismatch! URL project ref "${hostRef}" does not match API key ref "${jwtRef}".`
+      )
+    }
+  } catch {
+    console.error(`[Supabase] Invalid NEXT_PUBLIC_SUPABASE_URL: "${url}"`)
+  }
+}
+
+validateUrlAndKeyMatch(supabaseUrl, supabaseAnonKey)
+
 export function isSupabaseConfigured(): boolean {
   return Boolean(supabaseUrl && supabaseAnonKey)
+}
+
+export function getSupabaseConfigInfo() {
+  return {
+    url: supabaseUrl,
+    usingEnvUrl: Boolean(envUrl),
+    usingEnvKey: Boolean(envKey),
+  }
 }
 
 export const supabase: SupabaseClient | null = isSupabaseConfigured()
@@ -77,7 +129,8 @@ export function extractSupabaseUserProfile(user: User | null | undefined): {
   const name = String(
     meta.full_name || meta.name || user.email?.split("@")[0] || "Kherwal Member"
   ).trim()
-  const photoUrl = String(meta.avatar_url || meta.picture || "").trim() || undefined
+  const photoUrl =
+    String(meta.avatar_url || meta.picture || "").trim() || undefined
   const email = user.email?.trim() || undefined
   const phone = user.phone?.trim() || ""
   return {
@@ -91,8 +144,7 @@ export function extractSupabaseUserProfile(user: User | null | undefined): {
 
 export async function signInWithSupabaseGoogle(redirectPath = "/"): Promise<void> {
   const client = getSupabaseClient()
-  const origin =
-    typeof window !== "undefined" ? window.location.origin : ""
+  const origin = typeof window !== "undefined" ? window.location.origin : ""
   const redirectTo = origin
     ? `${origin}${redirectPath.startsWith("/") ? redirectPath : `/${redirectPath}`}`
     : undefined
@@ -102,6 +154,7 @@ export async function signInWithSupabaseGoogle(redirectPath = "/"): Promise<void
     options: redirectTo ? { redirectTo } : undefined,
   })
   if (error) {
+    console.error("[Supabase] Google OAuth failed:", error)
     throw new Error(describeSupabaseError(error, "Google sign-in failed."))
   }
 }
@@ -110,8 +163,8 @@ export async function signOutSupabaseAuth(): Promise<void> {
   if (!supabase) return
   try {
     await supabase.auth.signOut()
-  } catch {
-    // Ignore sign-out errors
+  } catch (err) {
+    console.error("[Supabase] Sign out error:", err)
   }
 }
 
@@ -122,10 +175,16 @@ export function subscribeSupabaseAuth(
 
   void supabase.auth
     .getSession()
-    .then(({ data }) => {
+    .then(({ data, error }) => {
+      if (error) {
+        console.error("[Supabase] getSession error:", error)
+        return
+      }
       if (data?.session) callback(data.session)
     })
-    .catch(() => {})
+    .catch((err) => {
+      console.error("[Supabase] getSession exception:", err)
+    })
 
   const { data } = supabase.auth.onAuthStateChange((_event, session) => {
     callback(session)

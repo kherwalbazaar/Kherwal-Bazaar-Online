@@ -9,6 +9,9 @@ import type {
 } from "./commerceStore"
 
 const DEFAULT_RTDB_URL = "https://aia-store-40131-default-rtdb.firebaseio.com"
+const DEFAULT_SUPABASE_URL = "https://fwzdgblpujqddqdlhpdr.supabase.co"
+const DEFAULT_SUPABASE_ANON_KEY =
+  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZ3emRnYmxwdWpxZGRxZGxocGRyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTY0NzQwODEsImV4cCI6MjExMjA1MDA4MX0.dRcRSBCyp7MmV7qxBa3ruCo2w8aPtPbOU_smbmyZtGo"
 
 function getRtdbUrl(): string {
   return (
@@ -17,18 +20,26 @@ function getRtdbUrl(): string {
   ).replace(/\/+$/, "")
 }
 
-function getSupabaseConfig(): { url: string; key: string } | null {
-  const url = (
+function getSupabaseConfig(): { url: string; key: string } {
+  const envUrl = (
     process.env.SUPABASE_URL ||
     process.env.NEXT_PUBLIC_SUPABASE_URL ||
     ""
-  ).replace(/\/+$/, "")
-  const key =
+  ).trim()
+  const envKey = (
     process.env.SUPABASE_SERVICE_ROLE_KEY ||
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
     process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
     ""
-  if (!url || !key) return null
+  ).trim()
+
+  const url = (envUrl || DEFAULT_SUPABASE_URL).replace(/\/+$/, "")
+  const key = envKey || DEFAULT_SUPABASE_ANON_KEY
+  if (!envUrl || !envKey) {
+    console.warn(
+      "[externalDbSync] Supabase env vars missing on server; using fwzdgblpujqddqdlhpdr fallback."
+    )
+  }
   return { url, key }
 }
 
@@ -77,11 +88,10 @@ async function supabaseUpsert(
   table: string,
   onConflict: string,
   row: Record<string, unknown>
-): Promise<boolean> {
+): Promise<{ ok: boolean; status?: number; errorText?: string }> {
   const sb = getSupabaseConfig()
-  if (!sb) return false
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 3500)
+  const timer = setTimeout(() => controller.abort(), 5000)
   try {
     const res = await fetch(
       `${sb.url}/rest/v1/${table}?on_conflict=${encodeURIComponent(onConflict)}`,
@@ -97,9 +107,21 @@ async function supabaseUpsert(
         signal: controller.signal,
       }
     )
-    return res.ok
-  } catch {
-    return false
+    if (!res.ok) {
+      const errorText = await res.text().catch(() => "")
+      console.error(
+        `[Supabase Server] Upsert to "${table}" failed (HTTP ${res.status}):`,
+        errorText
+      )
+      return { ok: false, status: res.status, errorText }
+    }
+    return { ok: true, status: res.status }
+  } catch (err) {
+    console.error(`[Supabase Server] Upsert to "${table}" threw exception:`, err)
+    return {
+      ok: false,
+      errorText: err instanceof Error ? err.message : "Network error",
+    }
   } finally {
     clearTimeout(timer)
   }
@@ -107,7 +129,6 @@ async function supabaseUpsert(
 
 async function supabaseSelect<T>(query: string): Promise<T[] | null> {
   const sb = getSupabaseConfig()
-  if (!sb) return null
   const res = await fetchJsonWithTimeout<T[]>(`${sb.url}/rest/v1/${query}`, {
     headers: {
       apikey: sb.key,
@@ -123,11 +144,11 @@ async function supabaseSelect<T>(query: string): Promise<T[] | null> {
 
 export async function syncCustomerProfileToExternalDbs(
   record: OnlineCustomerProfileRecord
-): Promise<void> {
+): Promise<{ supabaseOk: boolean; supabaseError?: string }> {
   const rtdbUrl = getRtdbUrl()
   const safeKey = sanitizeCustomerKey(record.key)
 
-  await Promise.allSettled([
+  const [, sbResult] = await Promise.all([
     fetchJsonWithTimeout(
       `${rtdbUrl}/online/customers/${encodeURIComponent(safeKey)}.json`,
       {
@@ -135,42 +156,65 @@ export async function syncCustomerProfileToExternalDbs(
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(record),
       }
-    ),
-    (async () => {
-      const baseRow = {
-        phone_or_key: record.key,
-        name: record.name,
-        phone: record.phone || "",
-        address: record.address || "",
-        updated_at: record.updatedAt,
-      }
-      const extendedRow = {
-        ...baseRow,
-        uid: record.uid || null,
-        email: record.email || null,
-        photo_url: record.photoUrl || null,
-        auth_provider: record.authProvider || null,
-        structured_address: record.structuredAddress || null,
-        saved_addresses: record.savedAddresses || [],
-        garment_sizes: record.garmentSizes || {},
-        refund_preference: record.refundPreference || {},
-        app_language: record.appLanguage || "en",
-        notification_prefs: record.notificationPrefs || {
-          orderUpdates: true,
-          offersAndPromos: true,
-        },
-        created_at: record.createdAt,
-      }
-      const ok = await supabaseUpsert(
-        "online_customers",
-        "phone_or_key",
-        extendedRow
-      )
-      if (!ok) {
-        await supabaseUpsert("online_customers", "phone_or_key", baseRow)
+    ).catch((err) => {
+      console.error("[Firebase RTDB] Customer sync failed:", err)
+      return { ok: false, data: null }
+    }),
+    (async (): Promise<{ ok: boolean; error?: string }> => {
+      try {
+        const baseRow = {
+          phone_or_key: record.key,
+          name: record.name,
+          phone: record.phone || "",
+          address: record.address || "",
+          updated_at: record.updatedAt,
+        }
+        const extendedRow = {
+          ...baseRow,
+          uid: record.uid || null,
+          email: record.email || null,
+          photo_url: record.photoUrl || null,
+          auth_provider: record.authProvider || null,
+          structured_address: record.structuredAddress || null,
+          saved_addresses: record.savedAddresses || [],
+          garment_sizes: record.garmentSizes || {},
+          refund_preference: record.refundPreference || {},
+          app_language: record.appLanguage || "en",
+          notification_prefs: record.notificationPrefs || {
+            orderUpdates: true,
+            offersAndPromos: true,
+          },
+          created_at: record.createdAt,
+        }
+        const ext = await supabaseUpsert(
+          "online_customers",
+          "phone_or_key",
+          extendedRow
+        )
+        if (ext.ok) return { ok: true }
+
+        const fallback = await supabaseUpsert(
+          "online_customers",
+          "phone_or_key",
+          baseRow
+        )
+        return fallback.ok
+          ? { ok: true }
+          : { ok: false, error: fallback.errorText || ext.errorText }
+      } catch (err) {
+        console.error("[Supabase Server] Customer sync exception:", err)
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : "Unknown error",
+        }
       }
     })(),
   ])
+
+  return {
+    supabaseOk: sbResult.ok,
+    supabaseError: sbResult.error,
+  }
 }
 
 // =============================================================================
