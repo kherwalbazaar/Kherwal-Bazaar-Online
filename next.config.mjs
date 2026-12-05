@@ -10,9 +10,9 @@ const nextConfig = {
   async headers() {
     return [
       {
-        source: '/((?!_next|.*\..*).*)',
+        source: '/api/:path*',
         headers: [
-          { key: 'Cache-Control', value: 'public, max-age=0, s-maxage=60, stale-while-revalidate=300' },
+          { key: 'Cache-Control', value: 'private, no-store, no-cache, must-revalidate' },
         ],
       },
       {
@@ -34,9 +34,9 @@ const nextConfig = {
         ],
       },
       {
-        source: '/:path*',
+        source: '/((?!_next|api|.*\\..*).*)',
         headers: [
-          { key: 'Cache-Control', value: 'public, max-age=60, s-maxage=60' },
+          { key: 'Cache-Control', value: 'public, max-age=0, s-maxage=0, must-revalidate' },
         ],
       },
     ]

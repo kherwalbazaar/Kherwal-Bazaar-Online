@@ -1,4 +1,5 @@
 import fs from "node:fs/promises"
+import os from "node:os"
 import path from "node:path"
 import {
   DEFAULT_PAYMENT_CHARGE_SETTINGS,
@@ -203,12 +204,21 @@ type CommerceStoreFile = {
   processedWebhookIds: string[]
 }
 
-const STORE_PATH = path.resolve(
+const BUNDLED_STORE_PATH = path.resolve(
   process.cwd(),
   "lib",
   "data",
   "commerce-store.json"
 )
+const TMP_STORE_PATH = path.join(os.tmpdir(), "kherwal-commerce-store.json")
+const IS_EPHEMERAL_SERVERLESS = Boolean(
+  process.env.VERCEL ||
+    process.env.AWS_LAMBDA_FUNCTION_NAME ||
+    process.env.NETLIFY
+)
+let activeStorePath = IS_EPHEMERAL_SERVERLESS
+  ? TMP_STORE_PATH
+  : BUNDLED_STORE_PATH
 
 const INITIAL_STORE: CommerceStoreFile = {
   sequence: 10000,
@@ -232,34 +242,50 @@ function withStoreLock<T>(fn: () => Promise<T>): Promise<T> {
   return next
 }
 
+function parseStoreJson(raw: string): CommerceStoreFile {
+  const parsed = JSON.parse(raw) as Partial<CommerceStoreFile>
+  return {
+    sequence: typeof parsed.sequence === "number" ? parsed.sequence : 10000,
+    settings: {
+      ...DEFAULT_PAYMENT_CHARGE_SETTINGS,
+      ...(parsed.settings || {}),
+      refundPolicy: {
+        ...DEFAULT_PAYMENT_CHARGE_SETTINGS.refundPolicy,
+        ...(parsed.settings?.refundPolicy || {}),
+      },
+    },
+    orders: Array.isArray(parsed.orders) ? parsed.orders : [],
+    transactions: Array.isArray(parsed.transactions) ? parsed.transactions : [],
+    refunds: Array.isArray(parsed.refunds) ? parsed.refunds : [],
+    customers: Array.isArray(parsed.customers) ? parsed.customers : [],
+    processedWebhookIds: Array.isArray(parsed.processedWebhookIds)
+      ? parsed.processedWebhookIds
+      : [],
+  }
+}
+
 async function readStore(): Promise<CommerceStoreFile> {
   try {
-    const raw = await fs.readFile(STORE_PATH, "utf8")
-    const parsed = JSON.parse(raw) as Partial<CommerceStoreFile>
-    return {
-      sequence: typeof parsed.sequence === "number" ? parsed.sequence : 10000,
-      settings: {
-        ...DEFAULT_PAYMENT_CHARGE_SETTINGS,
-        ...(parsed.settings || {}),
-        refundPolicy: {
-          ...DEFAULT_PAYMENT_CHARGE_SETTINGS.refundPolicy,
-          ...(parsed.settings?.refundPolicy || {}),
-        },
-      },
-      orders: Array.isArray(parsed.orders) ? parsed.orders : [],
-      transactions: Array.isArray(parsed.transactions) ? parsed.transactions : [],
-      refunds: Array.isArray(parsed.refunds) ? parsed.refunds : [],
-      customers: Array.isArray(parsed.customers) ? parsed.customers : [],
-      processedWebhookIds: Array.isArray(parsed.processedWebhookIds)
-        ? parsed.processedWebhookIds
-        : [],
-    }
+    const raw = await fs.readFile(activeStorePath, "utf8")
+    return parseStoreJson(raw)
   } catch {
+    if (activeStorePath !== BUNDLED_STORE_PATH) {
+      try {
+        const bundledRaw = await fs.readFile(BUNDLED_STORE_PATH, "utf8")
+        const seeded = parseStoreJson(bundledRaw)
+        await fs.mkdir(path.dirname(activeStorePath), { recursive: true })
+        await fs.writeFile(activeStorePath, JSON.stringify(seeded, null, 2), "utf8")
+        return seeded
+      } catch {
+        // Ignore missing bundled store or write errors
+      }
+    }
     try {
-      await fs.mkdir(path.dirname(STORE_PATH), { recursive: true })
-      await fs.writeFile(STORE_PATH, JSON.stringify(INITIAL_STORE, null, 2), "utf8")
+      await fs.mkdir(path.dirname(activeStorePath), { recursive: true })
+      await fs.writeFile(activeStorePath, JSON.stringify(INITIAL_STORE, null, 2), "utf8")
     } catch {
-      // Ignore read-only filesystem errors (e.g., serverless deployments)
+      // Switch to writable tmp store if bundled location is read-only
+      activeStorePath = TMP_STORE_PATH
     }
     return structuredClone(INITIAL_STORE)
   }
@@ -267,12 +293,22 @@ async function readStore(): Promise<CommerceStoreFile> {
 
 async function writeStore(store: CommerceStoreFile): Promise<void> {
   try {
-    await fs.mkdir(path.dirname(STORE_PATH), { recursive: true })
-    const tmpPath = `${STORE_PATH}.tmp`
+    await fs.mkdir(path.dirname(activeStorePath), { recursive: true })
+    const tmpPath = `${activeStorePath}.tmp`
     await fs.writeFile(tmpPath, JSON.stringify(store, null, 2), "utf8")
-    await fs.rename(tmpPath, STORE_PATH)
+    await fs.rename(tmpPath, activeStorePath)
   } catch {
-    // Ignore read-only filesystem errors; externalDbSync handles cloud persistence
+    if (activeStorePath !== TMP_STORE_PATH) {
+      activeStorePath = TMP_STORE_PATH
+      try {
+        await fs.mkdir(path.dirname(activeStorePath), { recursive: true })
+        const tmpPath = `${activeStorePath}.tmp`
+        await fs.writeFile(tmpPath, JSON.stringify(store, null, 2), "utf8")
+        await fs.rename(tmpPath, activeStorePath)
+      } catch {
+        // External DB sync handles durable persistence
+      }
+    }
   }
 }
 
@@ -512,6 +548,10 @@ export async function createPendingOrder({
   }
 }> {
   const pinCode = customer.structuredAddress?.pinCode || ""
+  if (existingPendingOrderId) {
+    await ensureOrderInStore(existingPendingOrderId)
+  }
+
   const [{ resolvedItems, breakdown }, remoteProfile] = await Promise.all([
     computeServerQuote({
       items,
@@ -834,6 +874,29 @@ function locateOrderInStore(
   )
 }
 
+async function ensureOrderInStore(anyOrderId: string): Promise<void> {
+  const clean = (anyOrderId || "").trim()
+  if (!clean) return
+  const store = await readStore()
+  if (!IS_EPHEMERAL_SERVERLESS && locateOrderInStore(store, clean)) return
+
+  await withStoreLock(async () => {
+    const latest = await readStore()
+    if (!IS_EPHEMERAL_SERVERLESS && locateOrderInStore(latest, clean)) return
+    const pulled = await pullOrdersFromExternalDbs({
+      orders: latest.orders,
+      transactions: latest.transactions,
+      refunds: latest.refunds,
+    })
+    if (pulled.changed) {
+      latest.orders = pulled.orders
+      latest.transactions = pulled.transactions
+      latest.refunds = pulled.refunds
+      await writeStore(latest)
+    }
+  })
+}
+
 export async function findOrderByAnyId(
   anyOrderId: string
 ): Promise<ServerOrderRecord | null> {
@@ -858,6 +921,8 @@ export async function assignPaytmAttemptOrderId({
   orderId: string
   signature: string
 }): Promise<{ order: ServerOrderRecord; paytmOrderId: string }> {
+  await ensureOrderInStore(orderId)
+
   const result = await withStoreLock(async () => {
     const store = await readStore()
     const order = locateOrderInStore(store, orderId)
@@ -930,6 +995,8 @@ export async function verifyAndProcessPayment({
   order: ServerOrderRecord
   transaction: PaymentTransactionRecord | null
 }> {
+  await ensureOrderInStore(orderId)
+
   const result = await withStoreLock(async () => {
     const store = await readStore()
     const order = locateOrderInStore(store, orderId)
@@ -1209,6 +1276,8 @@ export async function collectCodRemaining({
   order: ServerOrderRecord
   transaction: PaymentTransactionRecord
 }> {
+  await ensureOrderInStore(orderId)
+
   const result = await withStoreLock(async () => {
     const store = await readStore()
     const order = store.orders.find((o) => o.orderId === orderId)
@@ -1293,6 +1362,8 @@ export async function updateOrderDeliveryStatus({
   orderId: string
   orderStatus: OrderStatus
 }): Promise<ServerOrderRecord> {
+  await ensureOrderInStore(orderId)
+
   const updated = await withStoreLock(async () => {
     const store = await readStore()
     const order = store.orders.find((o) => o.orderId === orderId)
@@ -1325,6 +1396,8 @@ export async function cancelAndRefundOrder({
   refund: RefundRecord | null
   updatedCustomer?: OnlineCustomerProfileRecord | null
 }> {
+  await ensureOrderInStore(orderId)
+
   // Check order first so we can pull latest remote customer wallet before locking
   const preStore = await readStore()
   const preOrder = preStore.orders.find((o) => o.orderId === orderId)
@@ -1662,6 +1735,13 @@ export async function upsertCustomerProfileWithStatus(input: {
     (cleanUid ? sanitizeDbKey(cleanUid) : "") ||
     sanitizeDbKey(cleanName)
 
+  const remoteCustomer = await pullCustomerProfileFromExternalDbs({
+    key: fallbackKey,
+    uid: cleanUid || undefined,
+    email: cleanEmail || undefined,
+    phone: phone10 || cleanPhone || undefined,
+  })
+
   const saved = await withStoreLock(async () => {
     const store = await readStore()
     const nowIso = new Date().toISOString()
@@ -1674,50 +1754,74 @@ export async function upsertCustomerProfileWithStatus(input: {
     })
 
     const existing = existingIdx >= 0 ? store.customers[existingIdx] : null
-    const nextKey = phone10 || existing?.key || fallbackKey
+    const mergedWallet = mergeWalletState(
+      existing?.walletBalance,
+      existing?.walletTransactions,
+      remoteCustomer?.walletBalance,
+      remoteCustomer?.walletTransactions
+    )
+    const nextKey = phone10 || existing?.key || remoteCustomer?.key || fallbackKey
 
+    const fallbackSavedAddresses =
+      existing?.savedAddresses ?? remoteCustomer?.savedAddresses
     const nextSavedAddresses = Array.isArray(input.savedAddresses)
       ? input.savedAddresses.length > 0
         ? input.savedAddresses
         : shouldClearAddresses
         ? []
-        : existing?.savedAddresses
-      : existing?.savedAddresses
+        : fallbackSavedAddresses
+      : fallbackSavedAddresses
 
+    const fallbackStructured =
+      existing?.structuredAddress ?? remoteCustomer?.structuredAddress
     const nextStructuredAddress =
       input.structuredAddress !== undefined
         ? input.structuredAddress || undefined
         : shouldClearAddresses
         ? undefined
-        : existing?.structuredAddress
+        : fallbackStructured
 
+    const fallbackAddress = existing?.address || remoteCustomer?.address || ""
     const nextAddress = cleanAddress
       ? cleanAddress
       : shouldClearAddresses
       ? ""
-      : existing?.address || ""
+      : fallbackAddress
 
     const nextRecord: OnlineCustomerProfileRecord = {
       key: nextKey,
-      uid: cleanUid || existing?.uid,
+      uid: cleanUid || existing?.uid || remoteCustomer?.uid,
       name:
-        cleanName === "Kherwal Guest" && existing?.name
-          ? existing.name
+        cleanName === "Kherwal Guest" && (existing?.name || remoteCustomer?.name)
+          ? existing?.name || remoteCustomer?.name || cleanName
           : cleanName,
-      phone: cleanPhone || existing?.phone || "",
-      email: cleanEmail || existing?.email,
-      photoUrl: cleanPhoto || existing?.photoUrl,
-      authProvider: input.authProvider || existing?.authProvider,
+      phone: cleanPhone || existing?.phone || remoteCustomer?.phone || "",
+      email: cleanEmail || existing?.email || remoteCustomer?.email,
+      photoUrl: cleanPhoto || existing?.photoUrl || remoteCustomer?.photoUrl,
+      authProvider:
+        input.authProvider ||
+        existing?.authProvider ||
+        remoteCustomer?.authProvider,
       address: nextAddress,
       structuredAddress: nextStructuredAddress,
       savedAddresses: nextSavedAddresses,
-      garmentSizes: input.garmentSizes || existing?.garmentSizes,
-      refundPreference: input.refundPreference || existing?.refundPreference,
-      appLanguage: input.appLanguage || existing?.appLanguage,
-      notificationPrefs: input.notificationPrefs || existing?.notificationPrefs,
-      walletBalance: existing?.walletBalance ?? 0,
-      walletTransactions: existing?.walletTransactions ?? [],
-      createdAt: existing?.createdAt || nowIso,
+      garmentSizes:
+        input.garmentSizes ||
+        existing?.garmentSizes ||
+        remoteCustomer?.garmentSizes,
+      refundPreference:
+        input.refundPreference ||
+        existing?.refundPreference ||
+        remoteCustomer?.refundPreference,
+      appLanguage:
+        input.appLanguage || existing?.appLanguage || remoteCustomer?.appLanguage,
+      notificationPrefs:
+        input.notificationPrefs ||
+        existing?.notificationPrefs ||
+        remoteCustomer?.notificationPrefs,
+      walletBalance: mergedWallet.balance,
+      walletTransactions: mergedWallet.transactions,
+      createdAt: existing?.createdAt || remoteCustomer?.createdAt || nowIso,
       updatedAt: nowIso,
     }
 

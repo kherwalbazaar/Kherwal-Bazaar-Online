@@ -287,10 +287,32 @@ export async function pullCustomerProfileFromExternalDbs(identity: {
             ? r.auth_provider
             : undefined,
         address: String(r.address || ""),
+        structuredAddress: r.structured_address
+          ? (r.structured_address as OnlineCustomerProfileRecord["structuredAddress"])
+          : undefined,
+        savedAddresses: Array.isArray(r.saved_addresses)
+          ? (r.saved_addresses as OnlineCustomerProfileRecord["savedAddresses"])
+          : undefined,
+        garmentSizes: r.garment_sizes
+          ? (r.garment_sizes as OnlineCustomerProfileRecord["garmentSizes"])
+          : undefined,
+        refundPreference: r.refund_preference
+          ? (r.refund_preference as OnlineCustomerProfileRecord["refundPreference"])
+          : undefined,
+        appLanguage:
+          r.app_language === "en" ||
+          r.app_language === "or" ||
+          r.app_language === "sat"
+            ? r.app_language
+            : undefined,
+        notificationPrefs: r.notification_prefs
+          ? (r.notification_prefs as OnlineCustomerProfileRecord["notificationPrefs"])
+          : undefined,
         walletBalance: Number(r.wallet_balance || 0),
         walletTransactions: Array.isArray(r.wallet_transactions)
           ? (r.wallet_transactions as OnlineCustomerProfileRecord["walletTransactions"])
           : [],
+        createdAt: r.created_at ? String(r.created_at) : undefined,
         updatedAt: r.updated_at ? String(r.updated_at) : undefined,
       }
     }

@@ -142,20 +142,53 @@ export function extractSupabaseUserProfile(user: User | null | undefined): {
   }
 }
 
+async function isSupabaseGoogleProviderEnabled(): Promise<boolean> {
+  try {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 3000)
+    const res = await fetch(`${supabaseUrl}/auth/v1/settings`, {
+      headers: { apikey: supabaseAnonKey },
+      cache: "no-store",
+      signal: controller.signal,
+    }).finally(() => clearTimeout(timer))
+    if (!res.ok) return false
+    const json = (await res.json()) as { external?: { google?: boolean } }
+    return json?.external?.google === true
+  } catch {
+    return false
+  }
+}
+
 export async function signInWithSupabaseGoogle(redirectPath = "/"): Promise<void> {
+  const googleEnabled = await isSupabaseGoogleProviderEnabled()
+  if (!googleEnabled) {
+    throw new Error(
+      "Google provider is not enabled in Supabase Auth yet."
+    )
+  }
+
   const client = getSupabaseClient()
   const origin = typeof window !== "undefined" ? window.location.origin : ""
   const redirectTo = origin
     ? `${origin}${redirectPath.startsWith("/") ? redirectPath : `/${redirectPath}`}`
     : undefined
 
-  const { error } = await client.auth.signInWithOAuth({
+  const { data, error } = await client.auth.signInWithOAuth({
     provider: "google",
-    options: redirectTo ? { redirectTo } : undefined,
+    options: {
+      ...(redirectTo ? { redirectTo } : {}),
+      skipBrowserRedirect: true,
+    },
   })
   if (error) {
     console.error("[Supabase] Google OAuth failed:", error)
     throw new Error(describeSupabaseError(error, "Google sign-in failed."))
+  }
+  if (!data?.url) {
+    throw new Error("Supabase did not return an OAuth redirect URL.")
+  }
+  if (typeof window !== "undefined") {
+    window.location.assign(data.url)
   }
 }
 
