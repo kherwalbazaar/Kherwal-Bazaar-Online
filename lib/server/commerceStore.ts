@@ -13,6 +13,7 @@ import type { SavedAddress, StructuredAddress } from "@/lib/address"
 import type { AppLanguage } from "@/lib/profileTranslations"
 import { signCheckoutIntent, verifyCheckoutIntent } from "./paymentCrypto"
 import {
+  pullCustomerProfileFromExternalDbs,
   pullOrdersFromExternalDbs,
   pullSettingsFromExternalDbs,
   syncCustomerProfileToExternalDbs,
@@ -89,6 +90,15 @@ export type RefundRecord = {
   refundedAt: string
 }
 
+export type WalletTransaction = {
+  id: string
+  type: "CREDIT_REFUND" | "DEBIT_ORDER"
+  amount: number
+  orderId: string
+  note: string
+  createdAt: string
+}
+
 export type ServerOrderRecord = {
   orderId: string
   createdAt: string
@@ -113,6 +123,8 @@ export type ServerOrderRecord = {
   advancePercentage: number
   advanceAmount: number
   advanceAmountPaise: number
+  walletUsed?: number
+  walletTransactionId?: string | null
   advancePaymentStatus: AdvancePaymentStatus
   advanceTransactionId: string | null
   advancePaidAt: string | null
@@ -131,9 +143,12 @@ export type ServerOrderRecord = {
   paytmBankTxnId?: string | null
   paytmPaymentMode?: string | null
 
+  customerKey?: string
   customer: {
     name: string
     phone: string
+    email?: string
+    uid?: string
     address: string
     addressLabel?: string
     structuredAddress?: StructuredAddress
@@ -172,6 +187,8 @@ export type OnlineCustomerProfileRecord = {
     orderUpdates: boolean
     offersAndPromos: boolean
   }
+  walletBalance?: number
+  walletTransactions?: WalletTransaction[]
   createdAt: string
   updatedAt: string
 }
@@ -454,6 +471,8 @@ export async function createPendingOrder({
   paymentMethod,
   customer,
   existingPendingOrderId,
+  useWallet = false,
+  customerKey,
 }: {
   items: Array<{
     slug: string
@@ -470,14 +489,19 @@ export async function createPendingOrder({
   customer: {
     name: string
     phone: string
+    email?: string
+    uid?: string
     address: string
     addressLabel?: string
     structuredAddress?: StructuredAddress
     note?: string
   }
   existingPendingOrderId?: string | null
+  useWallet?: boolean
+  customerKey?: string
 }): Promise<{
   order: ServerOrderRecord
+  updatedCustomer?: OnlineCustomerProfileRecord | null
   paymentSession: {
     orderId: string
     amountRupees: number
@@ -488,12 +512,22 @@ export async function createPendingOrder({
   }
 }> {
   const pinCode = customer.structuredAddress?.pinCode || ""
-  const { resolvedItems, breakdown } = await computeServerQuote({
-    items,
-    couponCode,
-    pinCode,
-    paymentMode,
-  })
+  const [{ resolvedItems, breakdown }, remoteProfile] = await Promise.all([
+    computeServerQuote({
+      items,
+      couponCode,
+      pinCode,
+      paymentMode,
+    }),
+    useWallet
+      ? pullCustomerProfileFromExternalDbs({
+          key: customerKey,
+          uid: customer.uid,
+          email: customer.email,
+          phone: customer.phone,
+        })
+      : Promise.resolve(null),
+  ])
 
   if (!breakdown.deliveryAvailable) {
     throw new Error(
@@ -515,8 +549,70 @@ export async function createPendingOrder({
     const store = await readStore()
     const nowIso = new Date().toISOString()
 
+    // Resolve customer profile & server-authoritative wallet balance
+    const phone10 = normalizePhone10(customer.phone)
+    const cleanEmail = String(customer.email || "").trim().toLowerCase()
+    const cleanUid = String(customer.uid || "").trim()
+    const resolvedKey =
+      customerKey?.trim() ||
+      remoteProfile?.key ||
+      phone10 ||
+      (cleanEmail ? sanitizeDbKey(cleanEmail) : "") ||
+      (cleanUid ? sanitizeDbKey(cleanUid) : "")
+
+    let matchedCustomer = store.customers.find((c) => {
+      if (resolvedKey && c.key === resolvedKey) return true
+      if (cleanUid && c.uid && c.uid === cleanUid) return true
+      if (phone10 && normalizePhone10(c.phone) === phone10) return true
+      if (cleanEmail && c.email && c.email.toLowerCase() === cleanEmail) return true
+      return false
+    })
+
+    if (remoteProfile && useWallet) {
+      if (!matchedCustomer) {
+        matchedCustomer = {
+          key: remoteProfile.key || resolvedKey || phone10 || sanitizeDbKey(customer.name),
+          uid: remoteProfile.uid || cleanUid || undefined,
+          name: remoteProfile.name || customer.name,
+          phone: remoteProfile.phone || phone10 || customer.phone,
+          email: remoteProfile.email || cleanEmail || undefined,
+          address: remoteProfile.address || customer.address,
+          walletBalance: Number(remoteProfile.walletBalance || 0),
+          walletTransactions: Array.isArray(remoteProfile.walletTransactions)
+            ? remoteProfile.walletTransactions
+            : [],
+          createdAt: remoteProfile.createdAt || nowIso,
+          updatedAt: remoteProfile.updatedAt || nowIso,
+        }
+        store.customers.unshift(matchedCustomer)
+      } else {
+        const mergedWallet = mergeWalletState(
+          matchedCustomer.walletBalance,
+          matchedCustomer.walletTransactions,
+          remoteProfile.walletBalance,
+          remoteProfile.walletTransactions
+        )
+        matchedCustomer.walletBalance = mergedWallet.balance
+        matchedCustomer.walletTransactions = mergedWallet.transactions
+      }
+    }
+
+    const availableWallet = Math.max(
+      0,
+      Math.round(Number(matchedCustomer?.walletBalance || 0))
+    )
+    const maxWalletApplicable = useWallet
+      ? Math.min(availableWallet, breakdown.advanceAmount)
+      : 0
+    const netPayableRupees = Math.max(
+      0,
+      breakdown.advanceAmount - maxWalletApplicable
+    )
+    const netPayablePaise = toPaise(netPayableRupees)
+    const walletCoversFull = useWallet && maxWalletApplicable > 0 && netPayableRupees === 0
+
     // Reuse pending order if customer retries same unconfirmed checkout session
-    if (existingPendingOrderId) {
+    if (existingPendingOrderId && !walletCoversFull) {
       const existing = store.orders.find(
         (o) =>
           o.orderId === existingPendingOrderId &&
@@ -537,15 +633,19 @@ export async function createPendingOrder({
         existing.paymentMode = paymentMode
         existing.paymentMethod = paymentMethod
         existing.advancePercentage = breakdown.advancePercentage
-        existing.advanceAmount = breakdown.advanceAmount
-        existing.advanceAmountPaise = breakdown.advanceAmountPaise
+        existing.advanceAmount = netPayableRupees
+        existing.advanceAmountPaise = netPayablePaise
+        existing.walletUsed = maxWalletApplicable
         existing.remainingCodAmount = breakdown.remainingCodAmount
         existing.advancePaymentStatus = "PENDING"
         existing.paymentStatus = "PENDING"
         existing.paymentFailureReason = null
+        existing.customerKey = matchedCustomer?.key || resolvedKey || undefined
         existing.customer = {
           name: String(customer.name || "").trim(),
           phone: String(customer.phone || "").trim(),
+          email: cleanEmail || undefined,
+          uid: cleanUid || undefined,
           address: String(customer.address || "").trim(),
           addressLabel: customer.addressLabel,
           structuredAddress: customer.structuredAddress
@@ -558,6 +658,8 @@ export async function createPendingOrder({
 
         return {
           order: existing,
+          instantTxRecord: null,
+          updatedCustomer: null,
           paymentSession: {
             orderId: existing.orderId,
             amountRupees: existing.advanceAmount,
@@ -578,6 +680,49 @@ export async function createPendingOrder({
     store.sequence += 1
     const orderId = `KBZ-${store.sequence}`
 
+    let walletTxId: string | null = null
+    let updatedCustomer: OnlineCustomerProfileRecord | null = null
+    let instantTxRecord: PaymentTransactionRecord | null = null
+
+    if (walletCoversFull && matchedCustomer) {
+      walletTxId = `WLT-${orderId}`
+      const walletDebit: WalletTransaction = {
+        id: `WLT-DEB-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        type: "DEBIT_ORDER",
+        amount: maxWalletApplicable,
+        orderId,
+        note: `Used for order ${orderId}`,
+        createdAt: nowIso,
+      }
+      matchedCustomer.walletBalance = Math.max(
+        0,
+        (matchedCustomer.walletBalance || 0) - maxWalletApplicable
+      )
+      matchedCustomer.walletTransactions = [
+        walletDebit,
+        ...(matchedCustomer.walletTransactions || []),
+      ]
+      matchedCustomer.updatedAt = nowIso
+      updatedCustomer = matchedCustomer
+
+      instantTxRecord = {
+        id: `TXN-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        orderId,
+        transactionType:
+          paymentMode === "COD" ? "COD_ADVANCE" : "PREPAID_FULL",
+        paymentMethod: "Kherwal Wallet",
+        gatewayTransactionId: walletTxId,
+        amountPaise: toPaise(maxWalletApplicable),
+        amountRupees: maxWalletApplicable,
+        currency: "INR",
+        status: "PAID",
+        verifiedBy: "SERVER_VERIFY",
+        note: `Paid ₹${maxWalletApplicable} using Kherwal Wallet`,
+        createdAt: nowIso,
+      }
+      store.transactions.unshift(instantTxRecord)
+    }
+
     const order: ServerOrderRecord = {
       orderId,
       createdAt: nowIso,
@@ -595,23 +740,36 @@ export async function createPendingOrder({
       finalTotal: breakdown.finalTotal,
       finalTotalPaise: breakdown.finalTotalPaise,
       paymentMode,
-      paymentMethod,
+      paymentMethod: walletCoversFull
+        ? paymentMode === "COD"
+          ? `Cash on Delivery (${breakdown.advancePercentage}% Advance via Wallet)`
+          : "Kherwal Wallet"
+        : paymentMethod,
       advancePercentage: breakdown.advancePercentage,
-      advanceAmount: breakdown.advanceAmount,
-      advanceAmountPaise: breakdown.advanceAmountPaise,
-      advancePaymentStatus: "PENDING",
-      advanceTransactionId: null,
-      advancePaidAt: null,
+      advanceAmount: netPayableRupees,
+      advanceAmountPaise: netPayablePaise,
+      walletUsed: maxWalletApplicable,
+      walletTransactionId: walletTxId,
+      advancePaymentStatus: walletCoversFull ? "PAID" : "PENDING",
+      advanceTransactionId: walletCoversFull ? walletTxId : null,
+      advancePaidAt: walletCoversFull ? nowIso : null,
       remainingCodAmount: breakdown.remainingCodAmount,
       codCollectedAmount: 0,
       codCollectionMethod: null,
       codCollectedAt: null,
-      paymentStatus: "PENDING",
-      orderStatus: "PENDING_PAYMENT",
+      paymentStatus: walletCoversFull
+        ? paymentMode === "COD" && breakdown.remainingCodAmount > 0
+          ? "PARTIAL_PAID"
+          : "PAID"
+        : "PENDING",
+      orderStatus: walletCoversFull ? "CONFIRMED" : "PENDING_PAYMENT",
       paymentFailureReason: null,
+      customerKey: matchedCustomer?.key || resolvedKey || undefined,
       customer: {
         name: String(customer.name || "").trim(),
         phone: String(customer.phone || "").trim(),
+        email: cleanEmail || undefined,
+        uid: cleanUid || undefined,
         address: String(customer.address || "").trim(),
         addressLabel: customer.addressLabel,
         structuredAddress: customer.structuredAddress
@@ -627,6 +785,8 @@ export async function createPendingOrder({
 
     return {
       order,
+      instantTxRecord,
+      updatedCustomer,
       paymentSession: {
         orderId: order.orderId,
         amountRupees: order.advanceAmount,
@@ -643,8 +803,20 @@ export async function createPendingOrder({
     }
   })
 
-  await syncOrderMutationToExternalDbs({ order: result.order })
-  return result
+  await Promise.all([
+    syncOrderMutationToExternalDbs({
+      order: result.order,
+      transaction: result.instantTxRecord,
+    }),
+    result.updatedCustomer
+      ? syncCustomerProfileToExternalDbs(result.updatedCustomer)
+      : Promise.resolve(),
+  ])
+  return {
+    order: result.order,
+    updatedCustomer: result.updatedCustomer,
+    paymentSession: result.paymentSession,
+  }
 }
 
 function locateOrderInStore(
@@ -896,6 +1068,40 @@ export async function verifyAndProcessPayment({
         : "PAID"
     order.updatedAt = nowIso
 
+    let updatedCustomer: OnlineCustomerProfileRecord | null = null
+    if (order.walletUsed && order.walletUsed > 0) {
+      const cust = findCustomerForOrder(store, order)
+      if (cust) {
+        const alreadyDebited = (cust.walletTransactions || []).some(
+          (t) => t.type === "DEBIT_ORDER" && t.orderId === order.orderId
+        )
+        if (!alreadyDebited) {
+          const debitAmt = Math.min(
+            Math.max(0, Math.round(cust.walletBalance || 0)),
+            Math.round(order.walletUsed)
+          )
+          if (debitAmt > 0) {
+            cust.walletBalance = Math.max(0, (cust.walletBalance || 0) - debitAmt)
+            cust.walletTransactions = [
+              {
+                id: `WLT-DEB-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+                type: "DEBIT_ORDER",
+                amount: debitAmt,
+                orderId: order.orderId,
+                note: `Used on order ${order.orderId}`,
+                createdAt: nowIso,
+              },
+              ...(cust.walletTransactions || []),
+            ]
+            cust.updatedAt = nowIso
+            order.walletUsed = debitAmt
+            order.walletTransactionId = `WLT-${order.orderId}`
+            updatedCustomer = cust
+          }
+        }
+      }
+    }
+
     const txRecord: PaymentTransactionRecord = {
       id: `TXN-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
       orderId: order.orderId,
@@ -916,14 +1122,19 @@ export async function verifyAndProcessPayment({
     store.transactions.unshift(txRecord)
     await writeStore(store)
 
-    return { order, transaction: txRecord }
+    return { order, transaction: txRecord, updatedCustomer }
   })
 
-  await syncOrderMutationToExternalDbs({
-    order: result.order,
-    transaction: result.transaction,
-  })
-  return result
+  await Promise.all([
+    syncOrderMutationToExternalDbs({
+      order: result.order,
+      transaction: result.transaction,
+    }),
+    result.updatedCustomer
+      ? syncCustomerProfileToExternalDbs(result.updatedCustomer)
+      : Promise.resolve(),
+  ])
+  return { order: result.order, transaction: result.transaction }
 }
 
 export async function processSignedWebhook({
@@ -1109,7 +1320,23 @@ export async function cancelAndRefundOrder({
 }: {
   orderId: string
   reason?: string
-}): Promise<{ order: ServerOrderRecord; refund: RefundRecord | null }> {
+}): Promise<{
+  order: ServerOrderRecord
+  refund: RefundRecord | null
+  updatedCustomer?: OnlineCustomerProfileRecord | null
+}> {
+  // Check order first so we can pull latest remote customer wallet before locking
+  const preStore = await readStore()
+  const preOrder = preStore.orders.find((o) => o.orderId === orderId)
+  const remoteCustomer = preOrder
+    ? await pullCustomerProfileFromExternalDbs({
+        key: preOrder.customerKey,
+        uid: preOrder.customer.uid,
+        email: preOrder.customer.email,
+        phone: preOrder.customer.phone,
+      })
+    : null
+
   const result = await withStoreLock(async () => {
     const store = await readStore()
     const order = store.orders.find((o) => o.orderId === orderId)
@@ -1117,7 +1344,11 @@ export async function cancelAndRefundOrder({
       throw new Error(`Order "${orderId}" not found.`)
     }
     if (order.orderStatus === "CANCELLED") {
-      return { order, refund: order.refundRecord || null }
+      return {
+        order,
+        refund: order.refundRecord || null,
+        updatedCustomer: null,
+      }
     }
     if (order.orderStatus === "DELIVERED") {
       throw new Error("Delivered orders require manual support return review.")
@@ -1125,10 +1356,12 @@ export async function cancelAndRefundOrder({
 
     const nowIso = new Date().toISOString()
     const paidOnlineAmount =
-      (order.advancePaymentStatus === "PAID" ? order.advanceAmount : 0) +
-      order.codCollectedAmount
+      (order.advancePaymentStatus === "PAID"
+        ? order.advanceAmount + (order.walletUsed || 0)
+        : 0) + order.codCollectedAmount
 
     let refund: RefundRecord | null = null
+    let updatedCustomer: OnlineCustomerProfileRecord | null = null
 
     if (paidOnlineAmount > 0) {
       const eligibility = calculateEligibleRefund({
@@ -1152,14 +1385,79 @@ export async function cancelAndRefundOrder({
           refundAmount: eligibility.refundAmount,
           refundAmountPaise: toPaise(eligibility.refundAmount),
           cancellationFee: eligibility.feeDeducted,
-          refundTransactionId: `RFND-${order.orderId}-${Date.now()}`,
+          refundTransactionId: `WLT-RFND-${order.orderId}-${Date.now()}`,
           status: "PROCESSED",
-          reason: reason?.trim() || eligibility.reason,
+          reason:
+            reason?.trim() ||
+            `${eligibility.reason} Credited ₹${eligibility.refundAmount} to Kherwal Wallet.`,
           refundedAt: nowIso,
         }
         store.refunds.unshift(refund)
         order.advancePaymentStatus = "REFUNDED"
         order.paymentStatus = "REFUNDED"
+
+        // Credit refund amount to customer's Kherwal Wallet (idempotent per orderId)
+        let cust = findCustomerForOrder(store, order)
+        if (!cust) {
+          const phone10 = normalizePhone10(order.customer.phone)
+          const cleanEmail = String(order.customer.email || "")
+            .trim()
+            .toLowerCase()
+          const fallbackKey =
+            order.customerKey ||
+            remoteCustomer?.key ||
+            phone10 ||
+            (cleanEmail ? sanitizeDbKey(cleanEmail) : "") ||
+            sanitizeDbKey(order.customer.name || order.orderId)
+          cust = {
+            key: fallbackKey,
+            uid: order.customer.uid || remoteCustomer?.uid,
+            name: order.customer.name || remoteCustomer?.name || "Kherwal Member",
+            phone: phone10 || order.customer.phone || "",
+            email: cleanEmail || remoteCustomer?.email,
+            address: order.customer.address || remoteCustomer?.address || "",
+            walletBalance: Number(remoteCustomer?.walletBalance || 0),
+            walletTransactions:
+              remoteCustomer && Array.isArray(remoteCustomer.walletTransactions)
+                ? remoteCustomer.walletTransactions
+                : [],
+            createdAt: remoteCustomer?.createdAt || nowIso,
+            updatedAt: nowIso,
+          }
+          store.customers.unshift(cust)
+        } else if (remoteCustomer) {
+          const merged = mergeWalletState(
+            cust.walletBalance,
+            cust.walletTransactions,
+            remoteCustomer.walletBalance,
+            remoteCustomer.walletTransactions
+          )
+          cust.walletBalance = merged.balance
+          cust.walletTransactions = merged.transactions
+        }
+
+        const alreadyCredited = (cust.walletTransactions || []).some(
+          (t) => t.type === "CREDIT_REFUND" && t.orderId === order.orderId
+        )
+        if (!alreadyCredited) {
+          cust.walletBalance =
+            Math.max(0, Math.round(cust.walletBalance || 0)) +
+            refund.refundAmount
+          cust.walletTransactions = [
+            {
+              id: `WLT-CRD-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+              type: "CREDIT_REFUND",
+              amount: refund.refundAmount,
+              orderId: order.orderId,
+              note: `Refund from cancelled order ${order.orderId}`,
+              createdAt: nowIso,
+            },
+            ...(cust.walletTransactions || []),
+          ]
+          cust.updatedAt = nowIso
+          order.customerKey = cust.key
+          updatedCustomer = cust
+        }
       }
     } else {
       order.paymentStatus = "CANCELLED"
@@ -1170,13 +1468,18 @@ export async function cancelAndRefundOrder({
     order.updatedAt = nowIso
     // Original payment transactions in store.transactions are NEVER deleted!
     await writeStore(store)
-    return { order, refund }
+    return { order, refund, updatedCustomer }
   })
 
-  await syncOrderMutationToExternalDbs({
-    order: result.order,
-    refund: result.refund,
-  })
+  await Promise.all([
+    syncOrderMutationToExternalDbs({
+      order: result.order,
+      refund: result.refund,
+    }),
+    result.updatedCustomer
+      ? syncCustomerProfileToExternalDbs(result.updatedCustomer)
+      : Promise.resolve(),
+  ])
   return result
 }
 
@@ -1226,7 +1529,105 @@ function sanitizeDbKey(raw: string): string {
     .slice(0, 120)
 }
 
-export async function upsertCustomerProfile(input: {
+function mergeWalletState(
+  localBalance?: number,
+  localTxs?: WalletTransaction[],
+  remoteBalance?: number,
+  remoteTxs?: WalletTransaction[]
+): { balance: number; transactions: WalletTransaction[] } {
+  const txMap = new Map<string, WalletTransaction>()
+  for (const t of localTxs || []) {
+    if (t?.id) txMap.set(t.id, t)
+  }
+  for (const t of remoteTxs || []) {
+    if (t?.id && !txMap.has(t.id)) txMap.set(t.id, t)
+  }
+  const mergedTxs = Array.from(txMap.values()).sort(
+    (a, b) =>
+      (new Date(b.createdAt).getTime() || 0) -
+      (new Date(a.createdAt).getTime() || 0)
+  )
+  // Compute balance from merged transactions when transactions exist, else take max
+  const computedFromTxs =
+    mergedTxs.length > 0
+      ? mergedTxs.reduce(
+          (sum, t) =>
+            t.type === "CREDIT_REFUND"
+              ? sum + Math.max(0, Number(t.amount) || 0)
+              : sum - Math.max(0, Number(t.amount) || 0),
+          0
+        )
+      : Math.max(Number(localBalance || 0), Number(remoteBalance || 0))
+  return {
+    balance: Math.max(0, Math.round(computedFromTxs)),
+    transactions: mergedTxs,
+  }
+}
+
+function findCustomerForOrder(
+  store: CommerceStoreFile,
+  order: ServerOrderRecord
+): OnlineCustomerProfileRecord | undefined {
+  const phone10 = normalizePhone10(order.customer.phone)
+  const cleanEmail = String(order.customer.email || "").trim().toLowerCase()
+  const cleanUid = String(order.customer.uid || "").trim()
+  return store.customers.find((c) => {
+    if (order.customerKey && c.key === order.customerKey) return true
+    if (cleanUid && c.uid && c.uid === cleanUid) return true
+    if (phone10 && normalizePhone10(c.phone) === phone10) return true
+    if (cleanEmail && c.email && c.email.toLowerCase() === cleanEmail) return true
+    return false
+  })
+}
+
+export async function getCustomerWallet(identity: {
+  key?: string
+  uid?: string
+  email?: string
+  phone?: string
+}): Promise<{
+  customerKey: string
+  balance: number
+  transactions: WalletTransaction[]
+}> {
+  const [store, remote] = await Promise.all([
+    readStore(),
+    pullCustomerProfileFromExternalDbs(identity),
+  ])
+  const phone10 = normalizePhone10(identity.phone)
+  const cleanEmail = String(identity.email || "").trim().toLowerCase()
+  const cleanUid = String(identity.uid || "").trim()
+  const cleanKey = String(identity.key || "").trim()
+
+  const localCust = store.customers.find((c) => {
+    if (cleanKey && c.key === cleanKey) return true
+    if (cleanUid && c.uid && c.uid === cleanUid) return true
+    if (phone10 && normalizePhone10(c.phone) === phone10) return true
+    if (cleanEmail && c.email && c.email.toLowerCase() === cleanEmail) return true
+    return false
+  })
+
+  const merged = mergeWalletState(
+    localCust?.walletBalance,
+    localCust?.walletTransactions,
+    remote?.walletBalance,
+    remote?.walletTransactions
+  )
+
+  return {
+    customerKey:
+      localCust?.key ||
+      remote?.key ||
+      cleanKey ||
+      phone10 ||
+      (cleanEmail ? sanitizeDbKey(cleanEmail) : "") ||
+      (cleanUid ? sanitizeDbKey(cleanUid) : ""),
+    balance: merged.balance,
+    transactions: merged.transactions,
+  }
+}
+
+export async function upsertCustomerProfileWithStatus(input: {
   uid?: string
   name: string
   phone?: string
@@ -1234,13 +1635,18 @@ export async function upsertCustomerProfile(input: {
   photoUrl?: string
   authProvider?: "phone" | "google"
   address?: string
-  structuredAddress?: StructuredAddress
+  structuredAddress?: StructuredAddress | null
   savedAddresses?: SavedAddress[]
+  clearAddresses?: boolean
   garmentSizes?: OnlineCustomerProfileRecord["garmentSizes"]
   refundPreference?: OnlineCustomerProfileRecord["refundPreference"]
   appLanguage?: AppLanguage
   notificationPrefs?: OnlineCustomerProfileRecord["notificationPrefs"]
-}): Promise<OnlineCustomerProfileRecord> {
+}): Promise<{
+  customer: OnlineCustomerProfileRecord
+  supabaseOk: boolean
+  supabaseError?: string
+}> {
   const cleanName = String(input.name || "").trim() || "Kherwal Member"
   const phone10 = normalizePhone10(input.phone)
   const cleanPhone = phone10 || String(input.phone || "").trim()
@@ -1248,6 +1654,7 @@ export async function upsertCustomerProfile(input: {
   const cleanUid = String(input.uid || "").trim()
   const cleanPhoto = String(input.photoUrl || "").trim()
   const cleanAddress = String(input.address || "").trim()
+  const shouldClearAddresses = Boolean(input.clearAddresses)
 
   const fallbackKey =
     phone10 ||
@@ -1269,6 +1676,27 @@ export async function upsertCustomerProfile(input: {
     const existing = existingIdx >= 0 ? store.customers[existingIdx] : null
     const nextKey = phone10 || existing?.key || fallbackKey
 
+    const nextSavedAddresses = Array.isArray(input.savedAddresses)
+      ? input.savedAddresses.length > 0
+        ? input.savedAddresses
+        : shouldClearAddresses
+        ? []
+        : existing?.savedAddresses
+      : existing?.savedAddresses
+
+    const nextStructuredAddress =
+      input.structuredAddress !== undefined
+        ? input.structuredAddress || undefined
+        : shouldClearAddresses
+        ? undefined
+        : existing?.structuredAddress
+
+    const nextAddress = cleanAddress
+      ? cleanAddress
+      : shouldClearAddresses
+      ? ""
+      : existing?.address || ""
+
     const nextRecord: OnlineCustomerProfileRecord = {
       key: nextKey,
       uid: cleanUid || existing?.uid,
@@ -1280,16 +1708,15 @@ export async function upsertCustomerProfile(input: {
       email: cleanEmail || existing?.email,
       photoUrl: cleanPhoto || existing?.photoUrl,
       authProvider: input.authProvider || existing?.authProvider,
-      address: cleanAddress || existing?.address || "",
-      structuredAddress: input.structuredAddress || existing?.structuredAddress,
-      savedAddresses:
-        Array.isArray(input.savedAddresses) && input.savedAddresses.length > 0
-          ? input.savedAddresses
-          : existing?.savedAddresses,
+      address: nextAddress,
+      structuredAddress: nextStructuredAddress,
+      savedAddresses: nextSavedAddresses,
       garmentSizes: input.garmentSizes || existing?.garmentSizes,
       refundPreference: input.refundPreference || existing?.refundPreference,
       appLanguage: input.appLanguage || existing?.appLanguage,
       notificationPrefs: input.notificationPrefs || existing?.notificationPrefs,
+      walletBalance: existing?.walletBalance ?? 0,
+      walletTransactions: existing?.walletTransactions ?? [],
       createdAt: existing?.createdAt || nowIso,
       updatedAt: nowIso,
     }
@@ -1311,7 +1738,18 @@ export async function upsertCustomerProfile(input: {
       syncResult.supabaseError
     )
   }
-  return saved
+  return {
+    customer: saved,
+    supabaseOk: syncResult.supabaseOk,
+    supabaseError: syncResult.supabaseError,
+  }
+}
+
+export async function upsertCustomerProfile(
+  input: Parameters<typeof upsertCustomerProfileWithStatus>[0]
+): Promise<OnlineCustomerProfileRecord> {
+  const { customer } = await upsertCustomerProfileWithStatus(input)
+  return customer
 }
 
 export async function listCustomerProfiles(): Promise<OnlineCustomerProfileRecord[]> {

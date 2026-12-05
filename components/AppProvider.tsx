@@ -12,7 +12,10 @@ import {
   DEFAULT_PAYMENT_CHARGE_SETTINGS,
   type PaymentAndChargeSettings,
 } from "@/lib/pricing"
-import type { ServerOrderRecord } from "@/lib/server/commerceStore"
+import type {
+  ServerOrderRecord,
+  WalletTransaction,
+} from "@/lib/server/commerceStore"
 import type { AppLanguage } from "@/lib/profileTranslations"
 import {
   getFirebaseUserPhotoUrl,
@@ -110,6 +113,7 @@ type AppContextValue = {
   updateProfile: (next: Partial<UserProfile>) => void
   authSession: AuthSession | null
   isAuthenticated: boolean
+  supabaseVerified: boolean
   hydrated: boolean
   onboardingSeen: boolean
   markOnboardingSeen: () => void
@@ -146,6 +150,9 @@ type AppContextValue = {
   orders: ServerOrderRecord[]
   recordCustomerOrder: (order: ServerOrderRecord) => void
   refreshOrders: () => Promise<void>
+  walletBalance: number
+  walletTransactions: WalletTransaction[]
+  refreshWallet: () => Promise<void>
   cartOpen: boolean
   setCartOpen: (open: boolean) => void
   checkoutItems: CartItem[] | null
@@ -214,8 +221,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   )
   const [orderIds, setOrderIds] = useState<string[]>([])
   const [orders, setOrders] = useState<ServerOrderRecord[]>([])
+  const [walletBalance, setWalletBalance] = useState<number>(0)
+  const [walletTransactions, setWalletTransactions] = useState<WalletTransaction[]>([])
+  const [supabaseVerified, setSupabaseVerified] = useState(false)
   const [hydrated, setHydrated] = useState(false)
   const lastSyncedProfileKeyRef = useRef<string>("")
+  const clearAddressesRef = useRef<boolean>(false)
 
   const [cartOpen, setCartOpen] = useState(false)
   const [checkoutItems, setCheckoutItems] = useState<CartItem[] | null>(null)
@@ -264,6 +275,44 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const refreshOrders = useCallback(async () => {
     await fetchOrdersByIds(orderIds)
   }, [fetchOrdersByIds, orderIds])
+
+  const refreshWallet = useCallback(async () => {
+    const uid = (profile.uid || authSession?.uid || "").trim()
+    const email = (profile.email || authSession?.email || "").trim()
+    const phone = (profile.phone || authSession?.phone || "").trim()
+    if (!uid && !email && !phone) return
+
+    try {
+      const qs = new URLSearchParams()
+      if (uid) qs.set("uid", uid)
+      if (email) qs.set("email", email)
+      if (phone) qs.set("phone", phone)
+      const res = await fetch(`/api/wallet?${qs.toString()}`, {
+        cache: "no-store",
+      })
+      if (res.ok) {
+        const json = await res.json()
+        setWalletBalance(Math.max(0, Math.round(Number(json?.balance || 0))))
+        setWalletTransactions(
+          Array.isArray(json?.transactions) ? json.transactions : []
+        )
+      }
+    } catch {
+      // keep existing wallet state if offline
+    }
+  }, [
+    profile.uid,
+    profile.email,
+    profile.phone,
+    authSession?.uid,
+    authSession?.email,
+    authSession?.phone,
+  ])
+
+  useEffect(() => {
+    if (!hydrated || !authSession?.isAuthenticated) return
+    void refreshWallet()
+  }, [hydrated, authSession?.isAuthenticated, refreshWallet])
 
   useEffect(() => {
     try {
@@ -463,6 +512,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     if (lastSyncedProfileKeyRef.current === fingerprint) return
     lastSyncedProfileKeyRef.current = fingerprint
+    setSupabaseVerified(false)
+    const allowClearAddresses = clearAddressesRef.current
 
     const payload = {
       uid: cleanUid || undefined,
@@ -474,6 +525,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       address: cleanAddress,
       structuredAddress: profile.structuredAddress,
       savedAddresses,
+      clearAddresses: allowClearAddresses,
       garmentSizes,
       refundPreference,
       appLanguage,
@@ -492,6 +544,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     void (async () => {
       let apiOk = false
+      let apiSbOk = false
       let sbOk = false
       try {
         const res = await fetch("/api/customers", {
@@ -507,6 +560,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           )
         } else {
           apiOk = true
+          const json = await res.json().catch(() => null)
+          if (json?.supabaseOk === true) {
+            apiSbOk = true
+          }
         }
       } catch (err) {
         console.error("[ProfileSync] Network error calling /api/customers:", err)
@@ -523,7 +580,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           auth_provider: cleanProvider,
           address: cleanAddress,
           structured_address: profile.structuredAddress ?? null,
-          saved_addresses: savedAddresses,
+          ...(savedAddresses.length > 0 || allowClearAddresses
+            ? { saved_addresses: savedAddresses }
+            : {}),
           garment_sizes: garmentSizes,
           refund_preference: refundPreference,
           app_language: appLanguage,
@@ -534,7 +593,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             "[ProfileSync] Direct Supabase online_customers upsert failed:",
             sbRes.error
           )
-        } else {
+        } else if (sbRes.fullSynced !== false && sbRes.data) {
           sbOk = true
         }
       } catch (err) {
@@ -544,9 +603,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         )
       }
 
-      if (!apiOk && !sbOk) {
-        // Allow retry if both paths failed
-        lastSyncedProfileKeyRef.current = ""
+      if (lastSyncedProfileKeyRef.current === fingerprint) {
+        if (sbOk || apiSbOk) {
+          clearAddressesRef.current = false
+          setSupabaseVerified(true)
+        } else {
+          setSupabaseVerified(false)
+          if (!apiOk) {
+            // Allow retry if both paths failed
+            lastSyncedProfileKeyRef.current = ""
+          }
+        }
       }
     })()
 
@@ -723,6 +790,29 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         email: nextEmail || prev.email,
         photoUrl: nextPhoto || prev.photoUrl,
       }))
+
+      // Hydrate saved addresses & preferences from Supabase when signing in via Firebase
+      void fetchSupabaseCustomerByIdentity({
+        uid: fbUser.uid,
+        email: nextEmail,
+        phone: nextPhone,
+      }).then((remote) => {
+        if (!remote) return
+        if (remote.phone || remote.address || remote.structured_address) {
+          setProfile((prev) => ({
+            ...prev,
+            phone: prev.phone || remote.phone || "",
+            address: prev.address || remote.address || "",
+            structuredAddress:
+              prev.structuredAddress || remote.structured_address || undefined,
+          }))
+        }
+        if (Array.isArray(remote.saved_addresses) && remote.saved_addresses.length > 0) {
+          setSavedAddresses((prev) =>
+            prev.length > 0 ? prev : remote.saved_addresses!
+          )
+        }
+      })
     })
     return () => unsubscribe()
   }, [])
@@ -765,6 +855,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       createdAt: new Date().toISOString(),
     }
 
+    clearAddressesRef.current = false
     setSavedAddresses((prev) => {
       const base = shouldBeDefault
         ? prev.map((a) => ({ ...a, isDefault: false }))
@@ -819,23 +910,35 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }))
     }
 
+    clearAddressesRef.current = false
     setSavedAddresses(updatedAddresses)
     const selectedAddress = updatedAddresses.find((address) => address.isDefault)
     if (selectedAddress) syncProfileFromAddress(selectedAddress)
   }
 
   const deleteSavedAddress = (id: string) => {
-    setSavedAddresses((prev) => {
-      const filtered = prev.filter((a) => a.id !== id)
-      if (filtered.length > 0 && !filtered.some((a) => a.isDefault)) {
-        filtered[0] = { ...filtered[0], isDefault: true }
-        syncProfileFromAddress(filtered[0])
-      }
-      return filtered
-    })
+    const filtered = savedAddresses.filter((a) => a.id !== id)
+    if (filtered.length > 0 && !filtered.some((a) => a.isDefault)) {
+      filtered[0] = { ...filtered[0], isDefault: true }
+      syncProfileFromAddress(filtered[0])
+      clearAddressesRef.current = false
+    } else if (filtered.length === 0) {
+      clearAddressesRef.current = true
+      setProfile((prev) => ({
+        ...prev,
+        address: "",
+        structuredAddress: undefined,
+      }))
+    } else {
+      clearAddressesRef.current = false
+      const activeDefault = filtered.find((a) => a.isDefault)
+      if (activeDefault) syncProfileFromAddress(activeDefault)
+    }
+    setSavedAddresses(filtered)
   }
 
   const setDefaultAddress = (id: string) => {
+    clearAddressesRef.current = false
     const updatedAddresses = savedAddresses.map((address) => ({
       ...address,
       isDefault: address.id === id,
@@ -896,8 +999,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     wishlist.some((p) => p.slug === slug)
 
   const updateProfile = (next: Partial<UserProfile>) => {
-    setProfile((prev) => {
-      const updated = { ...prev, ...next }
+    const updated = { ...profile, ...next }
+    setProfile(updated)
+    if (authSession?.isAuthenticated) {
       setAuthSession((curr) =>
         curr?.isAuthenticated
           ? {
@@ -908,8 +1012,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             }
           : curr
       )
-      return updated
-    })
+    }
   }
 
   const signInAccount = (input: {
@@ -989,7 +1092,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const signOutAccount = async () => {
     await Promise.all([signOutFirebaseAuth(), signOutSupabaseAuth()])
+    lastSyncedProfileKeyRef.current = ""
+    clearAddressesRef.current = false
+    setSupabaseVerified(false)
     setAuthSession(null)
+    setWalletBalance(0)
+    setWalletTransactions([])
     setProfile({
       ...DEFAULT_PROFILE,
       address: profile.address,
@@ -998,7 +1106,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }
 
   const clearGuestData = () => {
+    lastSyncedProfileKeyRef.current = ""
+    clearAddressesRef.current = false
+    setSupabaseVerified(false)
     setAuthSession(null)
+    setWalletBalance(0)
+    setWalletTransactions([])
     setProfile(DEFAULT_PROFILE)
     setCart([])
     setCouponCode("")
@@ -1093,6 +1206,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         updateProfile,
         authSession,
         isAuthenticated: Boolean(authSession?.isAuthenticated),
+        supabaseVerified,
         hydrated,
         onboardingSeen,
         markOnboardingSeen,
@@ -1122,6 +1236,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         orders,
         recordCustomerOrder,
         refreshOrders,
+        walletBalance,
+        walletTransactions,
+        refreshWallet,
         cartOpen,
         setCartOpen,
         checkoutItems,

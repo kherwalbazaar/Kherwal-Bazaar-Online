@@ -11,6 +11,10 @@ import {
   Phone,
   Search,
   Tag,
+  Wallet,
+  ArrowDownLeft,
+  ArrowUpRight,
+  RefreshCw,
 } from "lucide-react"
 import {
   Dialog,
@@ -440,7 +444,13 @@ export function RefundPreferenceDialog({
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
-  const { refundPreference, updateRefundPreference } = useApp()
+  const {
+    refundPreference,
+    updateRefundPreference,
+    walletTransactions,
+    refreshWallet,
+    isAuthenticated,
+  } = useApp()
   const [method, setMethod] = useState<"UPI" | "BANK">(refundPreference.method)
   const [upiId, setUpiId] = useState(refundPreference.upiId)
   const [accountHolder, setAccountHolder] = useState(
@@ -492,14 +502,14 @@ export function RefundPreferenceDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="max-w-sm rounded-3xl">
+      <DialogContent className="max-w-sm rounded-3xl max-h-[85vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="text-[#173B65]">
             Refund UPI / Bank Details
           </DialogTitle>
           <DialogDescription>
-            Optional saved refund destination used if an order is cancelled or
-            refunded.
+            Save your preferred refund destination and view your refund &amp;
+            wallet transaction history.
           </DialogDescription>
         </DialogHeader>
 
@@ -608,6 +618,15 @@ export function RefundPreferenceDialog({
             Save Refund Preference
           </button>
         </form>
+
+        <div className="border-t border-[#E5E7EB] pt-3.5 mt-1">
+          <TransactionHistorySection
+            title="Transaction History"
+            transactions={walletTransactions}
+            isAuthenticated={isAuthenticated}
+            onRefresh={refreshWallet}
+          />
+        </div>
       </DialogContent>
     </Dialog>
   )
@@ -865,6 +884,182 @@ export function InfoPolicyDialog({
               </p>
             </>
           )}
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function TransactionHistorySection({
+  title,
+  transactions,
+  isAuthenticated,
+  onRefresh,
+}: {
+  title: string
+  transactions: ReturnType<typeof useApp>["walletTransactions"]
+  isAuthenticated: boolean
+  onRefresh: () => Promise<void>
+}) {
+  const [refreshing, setRefreshing] = useState(false)
+
+  const handleRefresh = async () => {
+    setRefreshing(true)
+    try {
+      await onRefresh()
+    } finally {
+      setRefreshing(false)
+    }
+  }
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <div className="text-xs font-bold text-[#252B35]">
+          {title} ({transactions.length})
+        </div>
+        {isAuthenticated && (
+          <button
+            type="button"
+            onClick={handleRefresh}
+            disabled={refreshing}
+            className="inline-flex items-center gap-1 rounded-full bg-[#F3F6F9] hover:bg-[#E5EEF6] border border-[#E5E7EB] px-2.5 py-1 text-[10px] font-semibold text-[#173B65] transition disabled:opacity-50"
+          >
+            <RefreshCw
+              className={`w-3 h-3 ${refreshing ? "animate-spin" : ""}`}
+            />
+            Refresh
+          </button>
+        )}
+      </div>
+
+      {transactions.length === 0 ? (
+        <div className="rounded-2xl bg-[#F3F6F9] border border-dashed border-[#E5E7EB] p-4 text-center text-xs text-[#6B7280]">
+          No transactions yet. If you cancel a paid order, your eligible refund
+          is credited to your wallet and logged here.
+        </div>
+      ) : (
+        <div className="space-y-2 max-h-56 overflow-y-auto pr-0.5">
+          {transactions.map((tx) => {
+            const isCredit = tx.type === "CREDIT_REFUND"
+            return (
+              <div
+                key={tx.id}
+                className="rounded-xl border border-[#E5E7EB] bg-white p-3 flex items-center justify-between gap-2"
+              >
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <div
+                    className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${
+                      isCredit
+                        ? "bg-[#E6F4EF] text-[#087F5B]"
+                        : "bg-[#EEF3F8] text-[#173B65]"
+                    }`}
+                  >
+                    {isCredit ? (
+                      <ArrowDownLeft className="w-4 h-4" />
+                    ) : (
+                      <ArrowUpRight className="w-4 h-4" />
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-[#252B35] truncate">
+                      {tx.note}
+                    </div>
+                    <div className="text-[10px] text-[#6B7280]">
+                      Order {tx.orderId} •{" "}
+                      {new Date(tx.createdAt).toLocaleDateString("en-IN", {
+                        day: "2-digit",
+                        month: "short",
+                        year: "numeric",
+                      })}
+                    </div>
+                  </div>
+                </div>
+                <span
+                  className={`text-xs font-extrabold shrink-0 ${
+                    isCredit ? "text-[#087F5B]" : "text-[#173B65]"
+                  }`}
+                >
+                  {isCredit ? "+" : "-"}₹{tx.amount.toLocaleString()}
+                </span>
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}
+
+export function WalletDialog({
+  open,
+  onOpenChange,
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+}) {
+  const { walletBalance, walletTransactions, refreshWallet, isAuthenticated } =
+    useApp()
+  const [refreshing, setRefreshing] = useState(false)
+
+  const handleRefresh = async () => {
+    setRefreshing(true)
+    try {
+      await refreshWallet()
+    } finally {
+      setRefreshing(false)
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-sm rounded-3xl max-h-[85vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle className="text-[#173B65] flex items-center gap-2">
+            <Wallet className="w-5 h-5" />
+            <span>Kherwal Wallet</span>
+          </DialogTitle>
+          <DialogDescription>
+            Refunds from cancelled paid orders are credited here and can be reused
+            automatically on your next purchase.
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-4">
+          <div className="rounded-2xl brand-header-bg p-4 text-white flex items-center justify-between shadow-sm">
+            <div>
+              <div className="text-[11px] text-white/80 font-medium">
+                Available Balance
+              </div>
+              <div className="text-2xl font-extrabold mt-0.5">
+                ₹{walletBalance.toLocaleString()}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleRefresh}
+              disabled={refreshing || !isAuthenticated}
+              className="inline-flex items-center gap-1 rounded-full bg-white/15 hover:bg-white/25 px-3 py-1.5 text-[11px] font-semibold transition disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`}
+              />
+              Refresh
+            </button>
+          </div>
+
+          {!isAuthenticated && (
+            <div className="rounded-xl bg-[#F3F6F9] border border-[#E5E7EB] p-3 text-xs text-[#6B7280]">
+              Sign in to view and reuse your Wallet refund balance across devices.
+            </div>
+          )}
+
+          <TransactionHistorySection
+            title="Wallet Transactions"
+            transactions={walletTransactions}
+            isAuthenticated={isAuthenticated}
+            onRefresh={refreshWallet}
+          />
         </div>
       </DialogContent>
     </Dialog>

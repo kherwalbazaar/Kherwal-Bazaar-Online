@@ -169,7 +169,7 @@ export async function syncCustomerProfileToExternalDbs(
           address: record.address || "",
           updated_at: record.updatedAt,
         }
-        const extendedRow = {
+        const coreExtendedRow = {
           ...baseRow,
           uid: record.uid || null,
           email: record.email || null,
@@ -186,6 +186,15 @@ export async function syncCustomerProfileToExternalDbs(
           },
           created_at: record.createdAt,
         }
+        const extendedRow = {
+          ...coreExtendedRow,
+          ...(record.walletBalance !== undefined
+            ? { wallet_balance: record.walletBalance }
+            : {}),
+          ...(record.walletTransactions !== undefined
+            ? { wallet_transactions: record.walletTransactions }
+            : {}),
+        }
         const ext = await supabaseUpsert(
           "online_customers",
           "phone_or_key",
@@ -193,14 +202,28 @@ export async function syncCustomerProfileToExternalDbs(
         )
         if (ext.ok) return { ok: true }
 
+        // Retry with full profile & delivery address columns even if wallet columns aren't migrated yet
+        if (
+          record.walletBalance !== undefined ||
+          record.walletTransactions !== undefined
+        ) {
+          const coreExt = await supabaseUpsert(
+            "online_customers",
+            "phone_or_key",
+            coreExtendedRow
+          )
+          if (coreExt.ok) return { ok: true }
+        }
+
         const fallback = await supabaseUpsert(
           "online_customers",
           "phone_or_key",
           baseRow
         )
-        return fallback.ok
-          ? { ok: true }
-          : { ok: false, error: fallback.errorText || ext.errorText }
+        return {
+          ok: false,
+          error: fallback.errorText || ext.errorText,
+        }
       } catch (err) {
         console.error("[Supabase Server] Customer sync exception:", err)
         return {
@@ -215,6 +238,83 @@ export async function syncCustomerProfileToExternalDbs(
     supabaseOk: sbResult.ok,
     supabaseError: sbResult.error,
   }
+}
+
+export async function pullCustomerProfileFromExternalDbs(identity: {
+  key?: string
+  uid?: string
+  email?: string
+  phone?: string
+}): Promise<Partial<OnlineCustomerProfileRecord> | null> {
+  const cleanPhone = String(identity.phone || "").replace(/\D/g, "").slice(-10)
+  const cleanEmail = String(identity.email || "").trim().toLowerCase()
+  const cleanUid = String(identity.uid || "").trim()
+  const cleanKey = String(identity.key || "").trim()
+
+  const queries: string[] = []
+  if (cleanKey) {
+    queries.push(
+      `online_customers?phone_or_key=eq.${encodeURIComponent(cleanKey)}&select=*`
+    )
+  }
+  if (cleanPhone.length === 10 && cleanPhone !== cleanKey) {
+    queries.push(
+      `online_customers?phone_or_key=eq.${encodeURIComponent(cleanPhone)}&select=*`
+    )
+  }
+  if (cleanUid) {
+    queries.push(`online_customers?uid=eq.${encodeURIComponent(cleanUid)}&select=*`)
+  }
+  if (cleanEmail) {
+    queries.push(
+      `online_customers?email=eq.${encodeURIComponent(cleanEmail)}&select=*`
+    )
+  }
+
+  for (const q of queries) {
+    const rows = await supabaseSelect<Record<string, unknown>>(q)
+    if (rows && rows[0]) {
+      const r = rows[0]
+      return {
+        key: String(r.phone_or_key || cleanKey || ""),
+        uid: r.uid ? String(r.uid) : undefined,
+        name: String(r.name || "Kherwal Member"),
+        phone: String(r.phone || ""),
+        email: r.email ? String(r.email) : undefined,
+        photoUrl: r.photo_url ? String(r.photo_url) : undefined,
+        authProvider:
+          r.auth_provider === "google" || r.auth_provider === "phone"
+            ? r.auth_provider
+            : undefined,
+        address: String(r.address || ""),
+        walletBalance: Number(r.wallet_balance || 0),
+        walletTransactions: Array.isArray(r.wallet_transactions)
+          ? (r.wallet_transactions as OnlineCustomerProfileRecord["walletTransactions"])
+          : [],
+        updatedAt: r.updated_at ? String(r.updated_at) : undefined,
+      }
+    }
+  }
+
+  // Fallback check Firebase RTDB online/customers
+  const rtdbUrl = getRtdbUrl()
+  const rtdbKeys = [
+    cleanKey,
+    cleanPhone,
+    cleanEmail ? sanitizeCustomerKey(cleanEmail) : "",
+    cleanUid ? sanitizeCustomerKey(cleanUid) : "",
+  ].filter(Boolean)
+
+  for (const k of rtdbKeys) {
+    const fb = await fetchJsonWithTimeout<OnlineCustomerProfileRecord>(
+      `${rtdbUrl}/online/customers/${encodeURIComponent(k)}.json`
+    )
+    if (fb.ok && fb.data && (fb.data.walletBalance || fb.data.name)) {
+      return fb.data
+    }
+  }
+
+  return null
 }
 
 // =============================================================================
@@ -237,6 +337,7 @@ function toSupabaseOrderRow(o: ServerOrderRecord): Record<string, unknown> {
     payment_gateway_method: o.paymentMethod || o.paymentMode,
     advance_percentage: Math.round(o.advancePercentage || 100),
     advance_amount: Math.round(o.advanceAmount || 0),
+    wallet_used: Math.round(o.walletUsed || 0),
     advance_payment_status: o.advancePaymentStatus || "PENDING",
     advance_transaction_id: o.advanceTransactionId || null,
     advance_paid_at: o.advancePaidAt || null,
@@ -281,7 +382,15 @@ export async function syncOrderMutationToExternalDbs(params: {
           body: JSON.stringify(order),
         }
       ),
-      supabaseUpsert("orders", "order_id", toSupabaseOrderRow(order))
+      supabaseUpsert("orders", "order_id", toSupabaseOrderRow(order)).then(
+        async (res) => {
+          if (!res.ok) {
+            const baseOrder = { ...toSupabaseOrderRow(order) }
+            delete baseOrder.wallet_used
+            await supabaseUpsert("orders", "order_id", baseOrder)
+          }
+        }
+      )
     )
   }
 
@@ -434,6 +543,7 @@ export async function pullOrdersFromExternalDbs(localData: {
           advanceAmount: Number(row.advance_amount ?? existing?.advanceAmount ?? 0),
           advanceAmountPaise:
             Number(row.advance_amount ?? existing?.advanceAmount ?? 0) * 100,
+          walletUsed: Number(row.wallet_used ?? existing?.walletUsed ?? 0),
           advancePaymentStatus:
             (row.advance_payment_status as ServerOrderRecord["advancePaymentStatus"]) ||
             existing?.advancePaymentStatus ||

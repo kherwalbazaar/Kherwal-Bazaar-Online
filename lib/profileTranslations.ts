@@ -15,6 +15,7 @@ export type ProfileCopy = {
   loginCta: string
   savedAddresses: string
   addAddress: string
+  myWallet: string
   myServices: string
   myOrders: string
   trackOrder: string
@@ -43,6 +44,7 @@ export const PROFILE_COPY: Record<AppLanguage, ProfileCopy> = {
     loginCta: "Login / Sign Up",
     savedAddresses: "Saved Addresses",
     addAddress: "Add Address",
+    myWallet: "Kherwal Wallet",
     myServices: "My Services",
     myOrders: "My Orders",
     trackOrder: "Track Order",
@@ -69,6 +71,7 @@ export const PROFILE_COPY: Record<AppLanguage, ProfileCopy> = {
     loginCta: "ଲଗିନ୍ / ସାଇନ୍ ଅପ୍",
     savedAddresses: "ସଂରକ୍ଷିତ ଠିକଣା",
     addAddress: "ଠିକଣା ଯୋଗ କରନ୍ତୁ",
+    myWallet: "ଖେରୱାଲ ୱାଲେଟ୍",
     myServices: "ମୋର ସେବାଗୁଡ଼ିକ",
     myOrders: "ମୋର ଅର୍ଡର",
     trackOrder: "ଅର୍ଡର ଟ୍ରାକ୍",
@@ -95,6 +98,7 @@ export const PROFILE_COPY: Record<AppLanguage, ProfileCopy> = {
     loginCta: "ᱞᱚᱜᱽᱤᱱ / ᱥᱟᱭᱤᱱ ᱟᱯ",
     savedAddresses: "ᱥᱟᱧᱪᱟᱣ ᱴᱷᱤᱠᱟᱹᱱᱟ",
     addAddress: "ᱴᱷᱤᱠᱟᱹᱱᱟ ᱥᱮᱞᱮᱫ",
+    myWallet: "ᱠᱷᱮᱨᱣᱟᱞ ᱣᱟᱞᱮᱴ",
     myServices: "ᱤᱧᱟᱜ ᱥᱮᱵᱟᱠᱚ",
     myOrders: "ᱤᱧᱟᱜ ᱚᱨᱰᱟᱨ",
     trackOrder: "ᱚᱨᱰᱟᱨ ᱴᱨᱟᱠ",

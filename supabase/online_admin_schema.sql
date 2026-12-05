@@ -56,6 +56,8 @@ CREATE TABLE IF NOT EXISTS public.online_customers (
     'orderUpdates', true,
     'offersAndPromos', true
   ),
+  wallet_balance NUMERIC NOT NULL DEFAULT 0,
+  wallet_transactions JSONB NOT NULL DEFAULT '[]'::jsonb,
   khata_customer_id TEXT,
   order_count INTEGER NOT NULL DEFAULT 0,
   total_spent NUMERIC NOT NULL DEFAULT 0,
@@ -107,6 +109,7 @@ CREATE TABLE IF NOT EXISTS public.orders (
   payment_gateway_method TEXT,
   advance_percentage INTEGER NOT NULL,
   advance_amount INTEGER NOT NULL,
+  wallet_used INTEGER NOT NULL DEFAULT 0,
   advance_payment_status TEXT NOT NULL DEFAULT 'PENDING',
   advance_transaction_id TEXT UNIQUE,
   advance_paid_at TIMESTAMPTZ,
@@ -149,7 +152,12 @@ CREATE TABLE IF NOT EXISTS public.refund_records (
   refunded_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- 2. Indexes
+-- 2. Safe Column Migrations (for existing tables)
+ALTER TABLE public.online_customers ADD COLUMN IF NOT EXISTS wallet_balance NUMERIC NOT NULL DEFAULT 0;
+ALTER TABLE public.online_customers ADD COLUMN IF NOT EXISTS wallet_transactions JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS wallet_used INTEGER NOT NULL DEFAULT 0;
+
+-- 3. Indexes
 CREATE INDEX IF NOT EXISTS idx_online_products_category ON public.online_products (category);
 CREATE INDEX IF NOT EXISTS idx_online_customers_email ON public.online_customers (email);
 CREATE INDEX IF NOT EXISTS idx_online_customers_uid ON public.online_customers (uid);

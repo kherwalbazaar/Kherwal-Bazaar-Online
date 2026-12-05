@@ -59,6 +59,15 @@ export interface SupabaseCustomerPayload {
     orderUpdates?: boolean
     offersAndPromos?: boolean
   }
+  wallet_balance?: number
+  wallet_transactions?: Array<{
+    id: string
+    type: "CREDIT_REFUND" | "DEBIT_ORDER"
+    amount: number
+    orderId: string
+    note: string
+    createdAt: string
+  }>
   created_at?: string
   updated_at?: string
 }
@@ -232,7 +241,12 @@ export async function fetchSupabaseCustomerByIdentity(identity: {
 
 export async function upsertSupabaseCustomer(
   payload: SupabaseCustomerPayload
-): Promise<{ ok: boolean; error?: string; data?: SupabaseCustomerPayload }> {
+): Promise<{
+  ok: boolean
+  fullSynced?: boolean
+  error?: string
+  data?: SupabaseCustomerPayload
+}> {
   if (!supabase) {
     const errMsg = describeSupabaseError(null)
     console.error("[Supabase] Cannot upsert online_customers:", errMsg)
@@ -249,7 +263,7 @@ export async function upsertSupabaseCustomer(
       return { ok: false, error: msg }
     }
 
-    const extended: SupabaseCustomerPayload = {
+    const coreExtended: SupabaseCustomerPayload = {
       phone_or_key: cleanKey,
       uid: payload.uid || null,
       name: cleanName,
@@ -259,9 +273,9 @@ export async function upsertSupabaseCustomer(
       auth_provider: payload.auth_provider || null,
       address: payload.address || "",
       structured_address: payload.structured_address ?? null,
-      saved_addresses: Array.isArray(payload.saved_addresses)
-        ? payload.saved_addresses
-        : [],
+      ...(Array.isArray(payload.saved_addresses)
+        ? { saved_addresses: payload.saved_addresses }
+        : {}),
       garment_sizes: payload.garment_sizes ?? {},
       refund_preference: payload.refund_preference ?? {},
       app_language: payload.app_language || "en",
@@ -272,6 +286,16 @@ export async function upsertSupabaseCustomer(
       updated_at: payload.updated_at || nowIso,
     }
 
+    const extended: SupabaseCustomerPayload = {
+      ...coreExtended,
+      ...(payload.wallet_balance !== undefined
+        ? { wallet_balance: payload.wallet_balance }
+        : {}),
+      ...(payload.wallet_transactions !== undefined
+        ? { wallet_transactions: payload.wallet_transactions }
+        : {}),
+    }
+
     const { data, error } = await supabase
       .from("online_customers")
       .upsert(extended, { onConflict: "phone_or_key" })
@@ -279,7 +303,29 @@ export async function upsertSupabaseCustomer(
       .maybeSingle()
 
     if (!error) {
-      return { ok: true, data: (data as SupabaseCustomerPayload) || extended }
+      return {
+        ok: true,
+        fullSynced: true,
+        data: (data as SupabaseCustomerPayload) || extended,
+      }
+    }
+
+    if (
+      payload.wallet_balance !== undefined ||
+      payload.wallet_transactions !== undefined
+    ) {
+      const coreRes = await supabase
+        .from("online_customers")
+        .upsert(coreExtended, { onConflict: "phone_or_key" })
+        .select()
+        .maybeSingle()
+      if (!coreRes.error) {
+        return {
+          ok: true,
+          fullSynced: true,
+          data: (coreRes.data as SupabaseCustomerPayload) || coreExtended,
+        }
+      }
     }
 
     console.error("[Supabase] Extended upsert into online_customers failed:", {
@@ -317,7 +363,11 @@ export async function upsertSupabaseCustomer(
       return { ok: false, error: formatted }
     }
 
-    return { ok: true, data: (baseData as SupabaseCustomerPayload) || extended }
+    return {
+      ok: true,
+      fullSynced: false,
+      data: (baseData as SupabaseCustomerPayload) || extended,
+    }
   } catch (err) {
     const formatted = describeSupabaseError(err)
     console.error("[Supabase] Unexpected exception in upsertSupabaseCustomer:", err)

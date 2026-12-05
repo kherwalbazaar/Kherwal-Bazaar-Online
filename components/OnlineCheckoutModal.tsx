@@ -16,6 +16,7 @@ import {
   AlertTriangle,
   RefreshCw,
   Tag,
+  Wallet,
 } from "lucide-react"
 import { useApp } from "./AppProvider"
 import OrderPlacedCard from "./OrderPlacedCard"
@@ -102,6 +103,7 @@ export default function OnlineCheckoutModal() {
   const {
     cart,
     profile,
+    authSession,
     couponCode,
     setCouponCode,
     paymentSettings,
@@ -114,8 +116,12 @@ export default function OnlineCheckoutModal() {
     latestPlacedOrder,
     setLatestPlacedOrder,
     recordCustomerOrder,
+    walletBalance,
+    refreshWallet,
     setCartOpen,
   } = useApp()
+
+  const [useWallet, setUseWallet] = useState(true)
 
   const [paymentMode, setPaymentMode] = useState<"ONLINE" | "COD">("ONLINE")
   const [onlineMethod, setOnlineMethod] = useState<
@@ -267,6 +273,11 @@ export default function OnlineCheckoutModal() {
   if (!checkoutItems && !latestPlacedOrder) return null
 
   const breakdown = serverQuote || localBreakdown
+  const walletApplied =
+    useWallet && walletBalance > 0
+      ? Math.min(walletBalance, breakdown.advanceAmount)
+      : 0
+  const netPayableAmount = Math.max(0, breakdown.advanceAmount - walletApplied)
   const itemCount = itemsToOrder.reduce((sum, i) => sum + i.qty, 0)
   const remainingCartCount = Math.max(0, cart.length - itemsToOrder.length)
 
@@ -499,8 +510,11 @@ export default function OnlineCheckoutModal() {
               : onlineMethod,
           customer: {
             ...chosenCustomer,
+            email: profile.email || authSession?.email || undefined,
+            uid: profile.uid || authSession?.uid || undefined,
             note: note.trim(),
           },
+          useWallet: useWallet && walletBalance > 0,
           existingPendingOrderId: pendingSession?.orderId || null,
         }),
       })
@@ -508,11 +522,19 @@ export default function OnlineCheckoutModal() {
       if (!res.ok) {
         throw new Error(json?.error || "Failed to initiate checkout session")
       }
-      setPendingSession(json.paymentSession)
-      setActivePaytmOrderId(null)
-      setPaytmPendingMsg(null)
       if (json.order) {
         recordCustomerOrder(json.order)
+      }
+      if (json.order?.orderStatus === "CONFIRMED") {
+        void refreshWallet()
+        setPendingSession(null)
+        setActivePaytmOrderId(null)
+        setPaytmPendingMsg(null)
+        setCheckoutItems(null)
+      } else {
+        setPendingSession(json.paymentSession)
+        setActivePaytmOrderId(null)
+        setPaytmPendingMsg(null)
       }
     } catch (err: any) {
       setError(err?.message || "Unable to start payment session")
@@ -548,6 +570,7 @@ export default function OnlineCheckoutModal() {
       }
 
       if (json.status === "PAID" && json.order?.orderStatus === "CONFIRMED") {
+        void refreshWallet()
         setPendingSession(null)
         setActivePaytmOrderId(null)
         setCheckoutItems(null)
@@ -678,6 +701,7 @@ export default function OnlineCheckoutModal() {
 
       if (outcome === "SUCCESS" && json.order?.orderStatus === "CONFIRMED") {
         recordCustomerOrder(json.order)
+        void refreshWallet()
         setPendingSession(null)
         setCheckoutItems(null)
       } else {
@@ -1344,6 +1368,38 @@ export default function OnlineCheckoutModal() {
             showCodSplit
           />
 
+          {/* Kherwal Wallet Balance Reuse Card */}
+          {walletBalance > 0 && (
+            <label className="block rounded-2xl border border-[#087F5B]/30 bg-[#E6F4EF] p-3.5 cursor-pointer transition">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <input
+                    type="checkbox"
+                    checked={useWallet}
+                    onChange={(e) => setUseWallet(e.target.checked)}
+                    className="rounded border-[#087F5B] text-[#087F5B] focus:ring-[#087F5B]"
+                  />
+                  <Wallet className="w-4 h-4 text-[#087F5B] shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-extrabold text-[#173B65]">
+                      Use Kherwal Wallet (₹{walletBalance.toLocaleString()})
+                    </div>
+                    <p className="text-[10px] text-[#087F5B] font-medium">
+                      {useWallet
+                        ? `Deducts ₹${walletApplied.toLocaleString()} • Payable now: ₹${netPayableAmount.toLocaleString()}`
+                        : "Tap to apply your refund balance to this order"}
+                    </p>
+                  </div>
+                </div>
+                {useWallet && walletApplied > 0 && (
+                  <span className="shrink-0 rounded-full bg-[#087F5B] px-2.5 py-0.5 text-[10px] font-bold text-white">
+                    -₹{walletApplied.toLocaleString()}
+                  </span>
+                )}
+              </div>
+            </label>
+          )}
+
           {/* OPTION A: ONLINE PREPAID vs OPTION B: CASH ON DELIVERY (20% ADVANCE) */}
           <div className="rounded-2xl border border-[#E5E7EB] bg-[#F3F6F9] p-3.5 space-y-3">
             <div className="text-xs font-bold text-[#173B65]">
@@ -1607,9 +1663,11 @@ export default function OnlineCheckoutModal() {
             >
               {submittingOrder
                 ? "Creating Order..."
+                : netPayableAmount === 0 && walletApplied > 0
+                ? `Confirm Order with Wallet • ₹0 Online`
                 : paymentMode === "COD"
-                ? `Pay Advance & Confirm Order • ₹${breakdown.advanceAmount.toLocaleString()}`
-                : `Pay Online & Confirm • ₹${breakdown.finalTotal.toLocaleString()}`}
+                ? `Pay Advance & Confirm Order • ₹${netPayableAmount.toLocaleString()}`
+                : `Pay Online & Confirm • ₹${netPayableAmount.toLocaleString()}`}
             </button>
           </div>
         </form>

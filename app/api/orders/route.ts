@@ -61,6 +61,9 @@ export async function POST(req: NextRequest) {
       paymentMethod,
       customer,
       existingPendingOrderId: body?.existingPendingOrderId || null,
+      useWallet: Boolean(body?.useWallet),
+      customerKey:
+        typeof body?.customerKey === "string" ? body.customerKey : undefined,
     })
 
     return NextResponse.json(result, { status: 201 })

@@ -19,6 +19,7 @@ import {
   Landmark,
   Phone,
   Mail,
+  Wallet,
 } from "lucide-react"
 import { useApp } from "@/components/AppProvider"
 import ProfileAvatar from "@/components/ProfileAvatar"
@@ -36,6 +37,7 @@ import {
   RefundPreferenceDialog,
   SizesAndFitDialog,
   TrackOrderDialog,
+  WalletDialog,
   type InfoPolicyTopic,
 } from "@/components/profile/ProfileServiceDialogs"
 import {
@@ -76,6 +78,7 @@ export default function ProfilePage() {
     authSession,
     updateProfile,
     isAuthenticated,
+    supabaseVerified,
     requireProfileForAction,
     signOutAccount,
     clearGuestData,
@@ -89,6 +92,8 @@ export default function ProfilePage() {
     deleteSavedAddress,
     setDefaultAddress,
     orders,
+    walletBalance,
+    walletTransactions,
   } = useApp()
 
   const copy = PROFILE_COPY[appLanguage]
@@ -105,6 +110,7 @@ export default function ProfilePage() {
   const [refundOpen, setRefundOpen] = useState(false)
   const [languageOpen, setLanguageOpen] = useState(false)
   const [notificationsOpen, setNotificationsOpen] = useState(false)
+  const [walletOpen, setWalletOpen] = useState(false)
   const [infoModal, setInfoModal] = useState<InfoPolicyTopic>(null)
 
   // Account quick edit state
@@ -306,11 +312,17 @@ export default function ProfilePage() {
                 </h1>
                 {isAuthenticated && (
                   <span
-                    title="Signed in"
-                    className="inline-flex items-center gap-0.5 rounded-full bg-[#087F5B] px-2 py-0.5 text-[10px] font-bold text-white shrink-0"
+                    title={
+                      supabaseVerified
+                        ? "All profile & delivery address data saved in Supabase"
+                        : "Syncing profile & delivery address to Supabase..."
+                    }
+                    className={`inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[10px] font-bold text-white shrink-0 ${
+                      supabaseVerified ? "bg-[#087F5B]" : "bg-amber-500/90"
+                    }`}
                   >
                     <ShieldCheck className="w-3 h-3" />
-                    Synced
+                    {supabaseVerified ? "Verified" : "Syncing"}
                   </span>
                 )}
               </div>
@@ -338,16 +350,15 @@ export default function ProfilePage() {
             </div>
           </div>
 
-          {isAuthenticated && (
-            <button
-              type="button"
-              onClick={openProfileEdit}
-              aria-label="Edit account name and phone"
-              className="shrink-0 w-9 h-9 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center transition"
-            >
-              <Pencil className="w-4 h-4" />
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => setWalletOpen(true)}
+            aria-label={`Kherwal Wallet balance ₹${walletBalance.toLocaleString()}`}
+            className="shrink-0 inline-flex items-center gap-1 rounded-full bg-white/15 hover:bg-white/25 border border-white/15 px-2.5 py-1 text-[11px] font-bold text-white transition"
+          >
+            <Wallet className="w-3.5 h-3.5" />
+            <span>₹{walletBalance.toLocaleString()}</span>
+          </button>
         </div>
 
         {!isAuthenticated && (
@@ -587,7 +598,11 @@ export default function ProfilePage() {
                 <span>{copy.refundDetails}</span>
               </span>
               <span className="flex items-center gap-1.5 text-[11px] text-[#6B7280]">
-                <span className="max-w-[110px] truncate">{refundSummary}</span>
+                <span className="max-w-[160px] truncate">
+                  {walletTransactions.length > 0
+                    ? `${refundSummary} · ${walletTransactions.length} txns`
+                    : refundSummary}
+                </span>
                 <ChevronRight className="w-4 h-4" />
               </span>
             </button>
@@ -902,6 +917,7 @@ export default function ProfilePage() {
         open={notificationsOpen}
         onOpenChange={setNotificationsOpen}
       />
+      <WalletDialog open={walletOpen} onOpenChange={setWalletOpen} />
       <InfoPolicyDialog
         topic={infoModal}
         onClose={() => setInfoModal(null)}

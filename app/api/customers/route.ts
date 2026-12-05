@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import {
   listCustomerProfiles,
-  upsertCustomerProfile,
+  upsertCustomerProfileWithStatus,
 } from "@/lib/server/commerceStore"
 import type { SavedAddress, StructuredAddress } from "@/lib/address"
 import type { AppLanguage } from "@/lib/profileTranslations"
@@ -32,8 +32,9 @@ export async function POST(request: NextRequest) {
       photoUrl?: string
       authProvider?: "phone" | "google"
       address?: string
-      structuredAddress?: StructuredAddress
+      structuredAddress?: StructuredAddress | null
       savedAddresses?: SavedAddress[]
+      clearAddresses?: boolean
       garmentSizes?: {
         topShirt: string
         bottomTrouser: string
@@ -68,23 +69,28 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    const customer = await upsertCustomerProfile({
-      uid: body.uid,
-      name: body.name || "Kherwal Member",
-      phone: body.phone,
-      email: body.email,
-      photoUrl: body.photoUrl,
-      authProvider: body.authProvider,
-      address: body.address,
-      structuredAddress: body.structuredAddress,
-      savedAddresses: body.savedAddresses,
-      garmentSizes: body.garmentSizes,
-      refundPreference: body.refundPreference,
-      appLanguage: body.appLanguage,
-      notificationPrefs: body.notificationPrefs,
-    })
+    const { customer, supabaseOk, supabaseError } =
+      await upsertCustomerProfileWithStatus({
+        uid: body.uid,
+        name: body.name || "Kherwal Member",
+        phone: body.phone,
+        email: body.email,
+        photoUrl: body.photoUrl,
+        authProvider: body.authProvider,
+        address: body.address,
+        structuredAddress: body.structuredAddress,
+        savedAddresses: body.savedAddresses,
+        clearAddresses: body.clearAddresses,
+        garmentSizes: body.garmentSizes,
+        refundPreference: body.refundPreference,
+        appLanguage: body.appLanguage,
+        notificationPrefs: body.notificationPrefs,
+      })
 
-    return NextResponse.json({ ok: true, customer }, { status: 200 })
+    return NextResponse.json(
+      { ok: true, customer, supabaseOk, supabaseError },
+      { status: 200 }
+    )
   } catch (err) {
     console.error("POST /api/customers failed:", err)
     const message =

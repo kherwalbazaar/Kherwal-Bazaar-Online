@@ -16,9 +16,11 @@ import {
   Truck,
   XCircle,
   RotateCcw,
+  ShoppingBag,
 } from "lucide-react"
 import type { ServerOrderRecord } from "@/lib/server/commerceStore"
 import { buildOrderReceiptWhatsAppUrl } from "@/lib/orderLink"
+import { useApp, type CartItem } from "./AppProvider"
 import AddressLabelBadge from "./AddressLabelBadge"
 import WhatsAppIcon from "./WhatsAppIcon"
 
@@ -33,6 +35,14 @@ export default function OrderPlacedCard({
   showContinue?: boolean
   onOrderUpdated?: (updated: ServerOrderRecord) => void
 }) {
+  const {
+    addToCart,
+    setCartOpen,
+    setCheckoutItems,
+    setLatestPlacedOrder,
+    requireProfileForAction,
+    refreshWallet,
+  } = useApp()
   const [copied, setCopied] = useState(false)
   const [cancelling, setCancelling] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
@@ -62,10 +72,55 @@ export default function OrderPlacedCard({
 
   const isCod = order.paymentMode === "COD"
   const isCancelled = order.orderStatus === "CANCELLED"
+  const canReorder =
+    isCancelled ||
+    order.orderStatus === "PENDING_PAYMENT" ||
+    order.orderStatus === "DELIVERED"
+
+  const toCartItems = (): CartItem[] =>
+    order.items.map((item) => ({
+      slug: item.slug,
+      name: item.name,
+      price: item.price,
+      sellingPrice: item.sellingPrice,
+      image: item.image,
+      qty: item.qty,
+      category: item.category,
+    }))
+
+  const handleReorderNow = () => {
+    const items = toCartItems()
+    if (items.length === 0) return
+    requireProfileForAction("Complete your profile to reorder these items", () => {
+      setLatestPlacedOrder(null)
+      setCheckoutItems(items)
+    })
+  }
+
+  const handleAddOrderToCart = () => {
+    const items = toCartItems()
+    if (items.length === 0) return
+    for (const item of items) {
+      addToCart(
+        {
+          slug: item.slug,
+          name: item.name,
+          price: item.price,
+          sellingPrice: item.sellingPrice,
+          image: item.image,
+          category: item.category,
+        },
+        item.qty
+      )
+    }
+    setLatestPlacedOrder(null)
+    setCartOpen(true)
+  }
 
   const paidSoFar =
-    (order.advancePaymentStatus === "PAID" ? order.advanceAmount : 0) +
-    (order.codCollectedAmount || 0)
+    (order.advancePaymentStatus === "PAID"
+      ? order.advanceAmount + (order.walletUsed || 0)
+      : 0) + (order.codCollectedAmount || 0)
   const paidPct =
     order.finalTotal > 0
       ? Math.min(100, Math.round((paidSoFar / order.finalTotal) * 100))
@@ -102,6 +157,9 @@ export default function OrderPlacedCard({
       if (!res.ok) throw new Error(json?.error || "Failed to cancel order")
       if (json.order && onOrderUpdated) {
         onOrderUpdated(json.order)
+      }
+      if (json.refund) {
+        void refreshWallet()
       }
     } catch (e: any) {
       setActionError(e?.message || "Unable to cancel order")
@@ -318,6 +376,14 @@ export default function OrderPlacedCard({
                 ₹{paidSoFar.toLocaleString()}
               </span>
             </div>
+            {(order.walletUsed || 0) > 0 && (
+              <div className="flex justify-between">
+                <span className="text-[#6B7280]">Paid via Wallet</span>
+                <span className="font-bold text-[#173B65]">
+                  ₹{(order.walletUsed || 0).toLocaleString()}
+                </span>
+              </div>
+            )}
             <div className="flex justify-between">
               <span className="text-[#6B7280]">Remaining Amount</span>
               <span className="font-bold text-[#252B35]">₹0</span>
@@ -334,9 +400,14 @@ export default function OrderPlacedCard({
         {/* Refund Info if Cancelled & Refunded */}
         {order.refundRecord && (
           <div className="rounded-xl bg-[#EEF3F8] border border-[#173B65]/20 p-2.5 text-[11px] space-y-1">
-            <div className="font-bold text-[#173B65] flex items-center gap-1.5">
-              <RotateCcw className="w-3.5 h-3.5" />
-              Refund {order.refundRecord.status}
+            <div className="font-bold text-[#173B65] flex items-center justify-between gap-1.5">
+              <span className="flex items-center gap-1.5">
+                <RotateCcw className="w-3.5 h-3.5" />
+                Refund {order.refundRecord.status}
+              </span>
+              <span className="rounded-full bg-[#E6F4EF] text-[#087F5B] px-2 py-0.5 text-[9px] font-bold uppercase">
+                Added to Wallet
+              </span>
             </div>
             <div className="flex justify-between text-[#252B35]">
               <span>Refund Amount</span>
@@ -513,6 +584,27 @@ export default function OrderPlacedCard({
           Send Order Receipt on WhatsApp
         </a>
 
+        {!showContinue && canReorder && (
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={handleReorderNow}
+              className="py-2.5 rounded-xl bg-[#173B65] hover:bg-[#122E50] text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm transition"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Reorder Now
+            </button>
+            <button
+              type="button"
+              onClick={handleAddOrderToCart}
+              className="py-2.5 rounded-xl border border-[#173B65] text-[#173B65] hover:bg-[#F3F6F9] text-xs font-semibold flex items-center justify-center gap-1.5 transition"
+            >
+              <ShoppingBag className="w-3.5 h-3.5" />
+              Add to Cart
+            </button>
+          </div>
+        )}
+
         {!showContinue &&
           !isCancelled &&
           order.orderStatus !== "DELIVERED" &&
@@ -524,8 +616,12 @@ export default function OrderPlacedCard({
               className="w-full py-2.5 rounded-xl border border-red-200 text-red-600 hover:bg-red-50 text-xs font-semibold transition disabled:opacity-50"
             >
               {cancelling
-                ? "Processing Cancellation & Refund..."
-                : "Cancel Order & Calculate Refund"}
+                ? paidSoFar > 0
+                  ? "Processing Cancellation & Refund..."
+                  : "Cancelling Order..."
+                : paidSoFar > 0
+                  ? "Cancel Order & Calculate Refund"
+                  : "Cancel Order"}
             </button>
           )}
 

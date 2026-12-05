@@ -143,7 +143,7 @@
     {
       "key": "9583252256",
       "uid": "QHkoIJJx7RVNpMop7Mka7fz0bEa2",
-      "name": "SantalGPT",
+      "name": "Kherwal Bazaar",
       "phone": "9583252256",
       "email": "santalgpt@gmail.com",
       "photoUrl": "https://lh3.googleusercontent.com/a/ACg8ocJwZtTRt_Hu40RePs4Cr0iXAmYwHYQKuFKtiioM6FF05mZlTJU=s96-c",
@@ -184,13 +184,13 @@
             "pinCode": "757104"
           },
           "formattedAddress": "Bahanada, Khunta, Mayurbhanj, Odisha, PIN 757104, India",
-          "isDefault": true,
+          "isDefault": false,
           "createdAt": "2026-12-01T11:07:57.291Z"
         },
         {
           "id": "addr-1796123108044",
           "label": "Home",
-          "recipientName": "",
+          "recipientName": "Kherwal Bazaar",
           "phone": "9583252256",
           "structuredAddress": {
             "countryId": "IN",
@@ -207,7 +207,7 @@
             "pinCode": "757104"
           },
           "formattedAddress": "Jamasuli, Khunta, Mayurbhanj, Odisha, PIN 757104, India",
-          "isDefault": false,
+          "isDefault": true,
           "createdAt": "2026-12-01T11:05:08.044Z"
         }
       ],
@@ -229,8 +229,10 @@
         "orderUpdates": true,
         "offersAndPromos": true
       },
+      "walletBalance": 0,
+      "walletTransactions": [],
       "createdAt": "2026-12-05T11:49:17.425Z",
-      "updatedAt": "2026-12-05T14:10:30.021Z"
+      "updatedAt": "2026-12-05T15:24:59.893Z"
     }
   ],
   "processedWebhookIds": []
