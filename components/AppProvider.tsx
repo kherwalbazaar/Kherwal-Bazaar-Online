@@ -1,6 +1,7 @@
 "use client"
 
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react"
+import { useRouter } from "next/navigation"
 import type { Product } from "@/lib/getProducts"
 import {
   formatStructuredAddress,
@@ -20,6 +21,16 @@ import {
   subscribeFirebaseAuth,
   syncFirebaseCustomerProfile,
 } from "@/lib/firebaseClient"
+import {
+  extractSupabaseUserProfile,
+  signOutSupabaseAuth,
+  subscribeSupabaseAuth,
+} from "@/lib/supabaseClient"
+import {
+  fetchSupabaseCustomerByIdentity,
+  subscribeStorefrontRealtime,
+  upsertSupabaseCustomer,
+} from "@/lib/supabaseService"
 
 export type CartItem = {
   slug: string
@@ -179,6 +190,7 @@ const DEFAULT_NOTIFICATION_PREFS: NotificationPreferences = {
 const AppContext = createContext<AppContextValue | null>(null)
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
+  const router = useRouter()
   const [cart, setCart] = useState<CartItem[]>([])
   const [couponCode, setCouponCode] = useState<string>("")
   const [wishlist, setWishlist] = useState<Product[]>([])
@@ -442,6 +454,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       authProvider: cleanProvider,
       address: cleanAddress,
       structuredAddress: profile.structuredAddress ?? null,
+      savedAddresses,
+      garmentSizes,
+      refundPreference,
+      appLanguage,
+      notificationPrefs,
     })
 
     if (lastSyncedProfileKeyRef.current === fingerprint) return
@@ -456,7 +473,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       authProvider: cleanProvider,
       address: cleanAddress,
       structuredAddress: profile.structuredAddress,
+      savedAddresses,
+      garmentSizes,
+      refundPreference,
+      appLanguage,
+      notificationPrefs,
     }
+
+    const digits = cleanPhone.replace(/\D/g, "")
+    const phone10 = digits.length >= 10 ? digits.slice(-10) : digits
+    const customerKey =
+      phone10 ||
+      (cleanEmail
+        ? cleanEmail.toLowerCase().replace(/[.#$\[\]/]/g, "_").slice(0, 120)
+        : "") ||
+      cleanUid ||
+      cleanName.toLowerCase().replace(/[^a-z0-9]+/g, "_")
 
     void fetch("/api/customers", {
       method: "POST",
@@ -464,6 +496,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       body: JSON.stringify(payload),
     }).catch(() => {
       // Non-blocking; retry on next profile change if offline
+    })
+
+    void upsertSupabaseCustomer({
+      phone_or_key: customerKey,
+      uid: cleanUid || null,
+      name: payload.name,
+      phone: phone10 || cleanPhone,
+      email: cleanEmail ? cleanEmail.toLowerCase() : null,
+      photo_url: cleanPhoto || null,
+      auth_provider: cleanProvider,
+      address: cleanAddress,
+      structured_address: profile.structuredAddress ?? null,
+      saved_addresses: savedAddresses,
+      garment_sizes: garmentSizes,
+      refund_preference: refundPreference,
+      app_language: appLanguage,
+      notification_prefs: notificationPrefs,
     })
 
     void syncFirebaseCustomerProfile(payload)
@@ -484,7 +533,125 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     profile.authProvider,
     profile.address,
     profile.structuredAddress,
+    savedAddresses,
+    garmentSizes,
+    refundPreference,
+    appLanguage,
+    notificationPrefs,
   ])
+
+  useEffect(() => {
+    const unsubscribe = subscribeSupabaseAuth((session) => {
+      const sbUser = extractSupabaseUserProfile(session?.user)
+      if (!sbUser) return
+
+      setAuthSession({
+        isAuthenticated: true,
+        provider: "google",
+        uid: sbUser.uid,
+        name: sbUser.name,
+        phone: sbUser.phone,
+        email: sbUser.email,
+        photoUrl: sbUser.photoUrl,
+        signedInAt: new Date().toISOString(),
+      })
+      setOnboardingSeen(true)
+      try {
+        localStorage.setItem("kb_onboarding_seen", "true")
+      } catch {}
+
+      setProfile((prev) => ({
+        ...prev,
+        uid: sbUser.uid,
+        authProvider: "google",
+        name: prev.name === "Kherwal Guest" ? sbUser.name : prev.name || sbUser.name,
+        phone: prev.phone || sbUser.phone,
+        email: sbUser.email || prev.email,
+        photoUrl: sbUser.photoUrl || prev.photoUrl,
+      }))
+
+      // Hydrate saved addresses, sizes, refund preference, language from Supabase
+      void fetchSupabaseCustomerByIdentity({
+        uid: sbUser.uid,
+        email: sbUser.email,
+        phone: sbUser.phone,
+      }).then((remote) => {
+        if (!remote) return
+        if (remote.phone || remote.address || remote.structured_address) {
+          setProfile((prev) => ({
+            ...prev,
+            phone: prev.phone || remote.phone || "",
+            address: prev.address || remote.address || "",
+            structuredAddress:
+              prev.structuredAddress || remote.structured_address || undefined,
+          }))
+        }
+        if (Array.isArray(remote.saved_addresses) && remote.saved_addresses.length > 0) {
+          setSavedAddresses((prev) =>
+            prev.length > 0 ? prev : remote.saved_addresses!
+          )
+        }
+        if (remote.garment_sizes && Object.keys(remote.garment_sizes).length > 0) {
+          setGarmentSizes((prev) => ({
+            ...DEFAULT_GARMENT_SIZES,
+            ...remote.garment_sizes,
+            ...Object.fromEntries(
+              Object.entries(prev).filter(([, v]) => Boolean(v))
+            ),
+          }))
+        }
+        if (remote.refund_preference && (remote.refund_preference.upiId || remote.refund_preference.accountNumber)) {
+          setRefundPreference((prev) =>
+            prev.upiId || prev.accountNumber
+              ? prev
+              : { ...DEFAULT_REFUND_PREFERENCE, ...remote.refund_preference }
+          )
+        }
+        if (
+          remote.app_language === "en" ||
+          remote.app_language === "or" ||
+          remote.app_language === "sat"
+        ) {
+          setAppLanguageState(remote.app_language)
+        }
+        if (remote.notification_prefs) {
+          setNotificationPrefs((prev) => ({
+            ...prev,
+            ...remote.notification_prefs,
+          }))
+        }
+      })
+    })
+    return () => unsubscribe()
+  }, [])
+
+  useEffect(() => {
+    const unsubscribe = subscribeStorefrontRealtime({
+      onOrdersChange: () => {
+        void refreshOrders()
+      },
+      onSettingsChange: () => {
+        void refreshPaymentSettings()
+      },
+      onProductsChange: () => {
+        void fetch("/api/catalog?refresh=1", { cache: "no-store" })
+          .then(() => {
+            router.refresh()
+            window.dispatchEvent(new CustomEvent("kb:catalog-updated"))
+          })
+          .catch(() => {})
+      },
+      onCategoriesChange: () => {
+        void fetch("/api/catalog?refresh=1", { cache: "no-store" })
+          .then(() => {
+            router.refresh()
+            window.dispatchEvent(new CustomEvent("kb:catalog-updated"))
+          })
+          .catch(() => {})
+      },
+    })
+    return () => unsubscribe()
+  }, [refreshOrders, refreshPaymentSettings, router])
 
   useEffect(() => {
     void initFirebaseAnalytics()
@@ -786,7 +953,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [pendingAction])
 
   const signOutAccount = async () => {
-    await signOutFirebaseAuth()
+    await Promise.all([signOutFirebaseAuth(), signOutSupabaseAuth()])
     setAuthSession(null)
     setProfile({
       ...DEFAULT_PROFILE,

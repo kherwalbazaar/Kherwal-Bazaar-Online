@@ -25,8 +25,18 @@ function SearchContent() {
   const streamRef = useRef<MediaStream | null>(null)
 
   useEffect(() => {
-    async function loadData() {
+    async function loadData(forceRefresh = false) {
       try {
+        if (forceRefresh) {
+          const res = await fetch("/api/catalog?refresh=1", { cache: "no-store" })
+          if (res.ok) {
+            const json = await res.json()
+            if (Array.isArray(json?.products)) {
+              setProducts(json.products)
+              return
+            }
+          }
+        }
         const data = await getProducts()
         setProducts(data)
       } catch (err) {
@@ -35,7 +45,10 @@ function SearchContent() {
         setLoading(false)
       }
     }
-    loadData()
+    void loadData()
+    const onCatalogUpdate = () => void loadData(true)
+    window.addEventListener("kb:catalog-updated", onCatalogUpdate)
+    return () => window.removeEventListener("kb:catalog-updated", onCatalogUpdate)
   }, [])
 
   const results = useMemo(() => {

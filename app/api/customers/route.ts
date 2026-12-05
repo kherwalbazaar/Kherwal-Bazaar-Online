@@ -3,7 +3,8 @@ import {
   listCustomerProfiles,
   upsertCustomerProfile,
 } from "@/lib/server/commerceStore"
-import type { StructuredAddress } from "@/lib/address"
+import type { SavedAddress, StructuredAddress } from "@/lib/address"
+import type { AppLanguage } from "@/lib/profileTranslations"
 
 export const dynamic = "force-dynamic"
 
@@ -32,6 +33,25 @@ export async function POST(request: NextRequest) {
       authProvider?: "phone" | "google"
       address?: string
       structuredAddress?: StructuredAddress
+      savedAddresses?: SavedAddress[]
+      garmentSizes?: {
+        topShirt: string
+        bottomTrouser: string
+        footwear: string
+        notes: string
+      }
+      refundPreference?: {
+        method: "UPI" | "BANK"
+        upiId: string
+        accountHolder: string
+        accountNumber: string
+        ifsc: string
+      }
+      appLanguage?: AppLanguage
+      notificationPrefs?: {
+        orderUpdates: boolean
+        offersAndPromos: boolean
+      }
     }
 
     const hasIdentity = Boolean(
@@ -57,6 +77,11 @@ export async function POST(request: NextRequest) {
       authProvider: body.authProvider,
       address: body.address,
       structuredAddress: body.structuredAddress,
+      savedAddresses: body.savedAddresses,
+      garmentSizes: body.garmentSizes,
+      refundPreference: body.refundPreference,
+      appLanguage: body.appLanguage,
+      notificationPrefs: body.notificationPrefs,
     })
 
     return NextResponse.json({ ok: true, customer }, { status: 200 })

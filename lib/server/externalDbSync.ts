@@ -25,8 +25,8 @@ function getSupabaseConfig(): { url: string; key: string } | null {
   ).replace(/\/+$/, "")
   const key =
     process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
     ""
   if (!url || !key) return null
   return { url, key }
@@ -150,6 +150,15 @@ export async function syncCustomerProfileToExternalDbs(
         email: record.email || null,
         photo_url: record.photoUrl || null,
         auth_provider: record.authProvider || null,
+        structured_address: record.structuredAddress || null,
+        saved_addresses: record.savedAddresses || [],
+        garment_sizes: record.garmentSizes || {},
+        refund_preference: record.refundPreference || {},
+        app_language: record.appLanguage || "en",
+        notification_prefs: record.notificationPrefs || {
+          orderUpdates: true,
+          offersAndPromos: true,
+        },
         created_at: record.createdAt,
       }
       const ok = await supabaseUpsert(

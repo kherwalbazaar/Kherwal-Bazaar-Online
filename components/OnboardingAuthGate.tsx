@@ -9,6 +9,10 @@ import {
   isFirebaseAuthConfigured,
   signInWithGoogleAuth,
 } from "@/lib/firebaseClient"
+import {
+  isSupabaseConfigured,
+  signInWithSupabaseGoogle,
+} from "@/lib/supabaseClient"
 
 function GoogleMark() {
   return (
@@ -53,15 +57,28 @@ export default function OnboardingAuthGate() {
 
   const handleGoogleSignIn = async () => {
     setError(null)
-    if (!isFirebaseAuthConfigured()) {
+    const supabaseReady = isSupabaseConfigured()
+    const firebaseReady = isFirebaseAuthConfigured()
+
+    if (!supabaseReady && !firebaseReady) {
       setError(
-        "Google Sign-In requires NEXT_PUBLIC_FIREBASE_* configuration. Tap \"Continue as Guest\" to browse now and sign in with your mobile number anytime."
+        "Google Sign-In requires Supabase or Firebase configuration. Tap \"Continue as Guest\" to browse now."
       )
       return
     }
 
     setBusy(true)
     try {
+      if (supabaseReady) {
+        try {
+          await signInWithSupabaseGoogle("/")
+          markOnboardingSeen()
+          return
+        } catch (sbErr) {
+          if (!firebaseReady) throw sbErr
+        }
+      }
+
       const user = await signInWithGoogleAuth()
       signInAccount({
         provider: "google",

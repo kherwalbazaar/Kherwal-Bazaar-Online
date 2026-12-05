@@ -9,7 +9,8 @@ import {
   type PaymentAndChargeSettings,
 } from "@/lib/pricing"
 import { getProducts } from "@/lib/getProducts"
-import type { StructuredAddress } from "@/lib/address"
+import type { SavedAddress, StructuredAddress } from "@/lib/address"
+import type { AppLanguage } from "@/lib/profileTranslations"
 import { signCheckoutIntent, verifyCheckoutIntent } from "./paymentCrypto"
 import {
   pullOrdersFromExternalDbs,
@@ -152,6 +153,25 @@ export type OnlineCustomerProfileRecord = {
   authProvider?: "phone" | "google"
   address: string
   structuredAddress?: StructuredAddress
+  savedAddresses?: SavedAddress[]
+  garmentSizes?: {
+    topShirt: string
+    bottomTrouser: string
+    footwear: string
+    notes: string
+  }
+  refundPreference?: {
+    method: "UPI" | "BANK"
+    upiId: string
+    accountHolder: string
+    accountNumber: string
+    ifsc: string
+  }
+  appLanguage?: AppLanguage
+  notificationPrefs?: {
+    orderUpdates: boolean
+    offersAndPromos: boolean
+  }
   createdAt: string
   updatedAt: string
 }
@@ -218,17 +238,25 @@ async function readStore(): Promise<CommerceStoreFile> {
         : [],
     }
   } catch {
-    await fs.mkdir(path.dirname(STORE_PATH), { recursive: true })
-    await fs.writeFile(STORE_PATH, JSON.stringify(INITIAL_STORE, null, 2), "utf8")
+    try {
+      await fs.mkdir(path.dirname(STORE_PATH), { recursive: true })
+      await fs.writeFile(STORE_PATH, JSON.stringify(INITIAL_STORE, null, 2), "utf8")
+    } catch {
+      // Ignore read-only filesystem errors (e.g., serverless deployments)
+    }
     return structuredClone(INITIAL_STORE)
   }
 }
 
 async function writeStore(store: CommerceStoreFile): Promise<void> {
-  await fs.mkdir(path.dirname(STORE_PATH), { recursive: true })
-  const tmpPath = `${STORE_PATH}.tmp`
-  await fs.writeFile(tmpPath, JSON.stringify(store, null, 2), "utf8")
-  await fs.rename(tmpPath, STORE_PATH)
+  try {
+    await fs.mkdir(path.dirname(STORE_PATH), { recursive: true })
+    const tmpPath = `${STORE_PATH}.tmp`
+    await fs.writeFile(tmpPath, JSON.stringify(store, null, 2), "utf8")
+    await fs.rename(tmpPath, STORE_PATH)
+  } catch {
+    // Ignore read-only filesystem errors; externalDbSync handles cloud persistence
+  }
 }
 
 export async function getPaymentChargeSettings(): Promise<PaymentAndChargeSettings> {
@@ -1207,6 +1235,11 @@ export async function upsertCustomerProfile(input: {
   authProvider?: "phone" | "google"
   address?: string
   structuredAddress?: StructuredAddress
+  savedAddresses?: SavedAddress[]
+  garmentSizes?: OnlineCustomerProfileRecord["garmentSizes"]
+  refundPreference?: OnlineCustomerProfileRecord["refundPreference"]
+  appLanguage?: AppLanguage
+  notificationPrefs?: OnlineCustomerProfileRecord["notificationPrefs"]
 }): Promise<OnlineCustomerProfileRecord> {
   const cleanName = String(input.name || "").trim() || "Kherwal Member"
   const phone10 = normalizePhone10(input.phone)
@@ -1249,6 +1282,14 @@ export async function upsertCustomerProfile(input: {
       authProvider: input.authProvider || existing?.authProvider,
       address: cleanAddress || existing?.address || "",
       structuredAddress: input.structuredAddress || existing?.structuredAddress,
+      savedAddresses:
+        Array.isArray(input.savedAddresses) && input.savedAddresses.length > 0
+          ? input.savedAddresses
+          : existing?.savedAddresses,
+      garmentSizes: input.garmentSizes || existing?.garmentSizes,
+      refundPreference: input.refundPreference || existing?.refundPreference,
+      appLanguage: input.appLanguage || existing?.appLanguage,
+      notificationPrefs: input.notificationPrefs || existing?.notificationPrefs,
       createdAt: existing?.createdAt || nowIso,
       updatedAt: nowIso,
     }

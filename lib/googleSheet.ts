@@ -10,6 +10,12 @@ let cachedCategories: any[] | null = null
 let cachedCategoriesAt = 0
 let inFlightCategories: Promise<any[]> | null = null
 
+export function invalidateCategoriesCache() {
+    cachedCategories = null
+    cachedCategoriesAt = 0
+    inFlightCategories = null
+}
+
 // Get Categories (cached + deduplicated)
 export async function getCategories() {
     const now = Date.now()

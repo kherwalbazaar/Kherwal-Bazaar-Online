@@ -1,0 +1,134 @@
+import {
+  createClient,
+  type Session,
+  type SupabaseClient,
+  type User,
+} from "@supabase/supabase-js"
+
+const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() || ""
+const supabaseAnonKey =
+  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim() ||
+  process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim() ||
+  ""
+
+export function isSupabaseConfigured(): boolean {
+  return Boolean(supabaseUrl && supabaseAnonKey)
+}
+
+export const supabase: SupabaseClient | null = isSupabaseConfigured()
+  ? createClient(supabaseUrl, supabaseAnonKey, {
+      auth: {
+        persistSession: true,
+        autoRefreshToken: true,
+        detectSessionInUrl: true,
+      },
+    })
+  : null
+
+export function getSupabaseClient(): SupabaseClient {
+  if (!supabase) {
+    throw new Error(
+      "Supabase is not configured. Add NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY to your environment."
+    )
+  }
+  return supabase
+}
+
+export function describeSupabaseError(
+  error: unknown,
+  fallback = "Supabase operation failed."
+): string {
+  if (!isSupabaseConfigured()) {
+    return "Supabase is not configured. Set NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY."
+  }
+  const msg =
+    error && typeof error === "object" && "message" in error
+      ? String((error as { message?: unknown }).message || "")
+      : typeof error === "string"
+        ? error
+        : ""
+  const code =
+    error && typeof error === "object" && "code" in error
+      ? String((error as { code?: unknown }).code || "")
+      : ""
+
+  if (
+    code === "PGRST205" ||
+    code === "42P01" ||
+    msg.includes("Could not find the table")
+  ) {
+    return "Supabase tables missing. Run supabase/online_admin_schema.sql in Supabase SQL Editor."
+  }
+  if (code === "42501" || msg.toLowerCase().includes("row-level security")) {
+    return "Supabase RLS policy blocked this operation. Apply the policies from supabase/online_admin_schema.sql."
+  }
+  return msg || fallback
+}
+
+export function extractSupabaseUserProfile(user: User | null | undefined): {
+  uid: string
+  name: string
+  email?: string
+  phone: string
+  photoUrl?: string
+} | null {
+  if (!user) return null
+  const meta = (user.user_metadata || {}) as Record<string, unknown>
+  const name = String(
+    meta.full_name || meta.name || user.email?.split("@")[0] || "Kherwal Member"
+  ).trim()
+  const photoUrl = String(meta.avatar_url || meta.picture || "").trim() || undefined
+  const email = user.email?.trim() || undefined
+  const phone = user.phone?.trim() || ""
+  return {
+    uid: user.id,
+    name,
+    email,
+    phone,
+    photoUrl,
+  }
+}
+
+export async function signInWithSupabaseGoogle(redirectPath = "/"): Promise<void> {
+  const client = getSupabaseClient()
+  const origin =
+    typeof window !== "undefined" ? window.location.origin : ""
+  const redirectTo = origin
+    ? `${origin}${redirectPath.startsWith("/") ? redirectPath : `/${redirectPath}`}`
+    : undefined
+
+  const { error } = await client.auth.signInWithOAuth({
+    provider: "google",
+    options: redirectTo ? { redirectTo } : undefined,
+  })
+  if (error) {
+    throw new Error(describeSupabaseError(error, "Google sign-in failed."))
+  }
+}
+
+export async function signOutSupabaseAuth(): Promise<void> {
+  if (!supabase) return
+  try {
+    await supabase.auth.signOut()
+  } catch {
+    // Ignore sign-out errors
+  }
+}
+
+export function subscribeSupabaseAuth(
+  callback: (session: Session | null) => void
+): () => void {
+  if (!supabase) return () => {}
+
+  void supabase.auth
+    .getSession()
+    .then(({ data }) => {
+      if (data?.session) callback(data.session)
+    })
+    .catch(() => {})
+
+  const { data } = supabase.auth.onAuthStateChange((_event, session) => {
+    callback(session)
+  })
+  return () => data.subscription.unsubscribe()
+}

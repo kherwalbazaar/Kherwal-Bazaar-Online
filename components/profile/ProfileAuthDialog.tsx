@@ -16,6 +16,10 @@ import {
   sendPhoneOtp,
   signInWithGoogleAuth,
 } from "@/lib/firebaseClient"
+import {
+  isSupabaseConfigured,
+  signInWithSupabaseGoogle,
+} from "@/lib/supabaseClient"
 import { useApp } from "@/components/AppProvider"
 
 interface ProfileAuthDialogProps {
@@ -100,14 +104,24 @@ export default function ProfileAuthDialog({
 
   const handleGoogleSignIn = async () => {
     setError(null)
-    if (!firebaseReady) {
+    const supabaseReady = isSupabaseConfigured()
+    if (!supabaseReady && !firebaseReady) {
       setError(
-        "Google Sign-In requires Firebase credentials (NEXT_PUBLIC_FIREBASE_*). You can sign in right now using the Mobile tab."
+        "Google Sign-In requires Supabase or Firebase credentials. You can sign in right now using the Mobile tab."
       )
       return
     }
     setBusy(true)
     try {
+      if (supabaseReady) {
+        try {
+          await signInWithSupabaseGoogle("/")
+          return
+        } catch (sbErr) {
+          if (!firebaseReady) throw sbErr
+        }
+      }
+
       const user = await signInWithGoogleAuth()
       signInAccount({
         provider: "google",
