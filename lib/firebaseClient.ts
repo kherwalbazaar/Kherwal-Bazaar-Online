@@ -18,27 +18,35 @@ import {
   type User,
 } from "firebase/auth"
 
+const cleanEnv = (val?: string): string =>
+  (val || "").trim().replace(/^["']|["']$/g, "").trim()
+
+const rawFirebaseApiKey = cleanEnv(process.env.NEXT_PUBLIC_FIREBASE_API_KEY)
+const validFirebaseApiKey =
+  rawFirebaseApiKey && /^AIza[0-9A-Za-z_-]{20,}$/.test(rawFirebaseApiKey)
+    ? rawFirebaseApiKey
+    : "AIzaSyAMmU5PDKf92V9x0NxtO_gfieoRpa4jTz4"
+
 const firebaseConfig = {
-  apiKey:
-    process.env.NEXT_PUBLIC_FIREBASE_API_KEY ||
-    "AIzaSyAMmU5PDKf92V9x0NxtO_gfieoRpa4jTz4",
+  apiKey: validFirebaseApiKey,
   authDomain:
-    process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN ||
+    cleanEnv(process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN) ||
     "aia-store-40131.firebaseapp.com",
   databaseURL:
-    process.env.NEXT_PUBLIC_FIREBASE_DATABASE_URL ||
+    cleanEnv(process.env.NEXT_PUBLIC_FIREBASE_DATABASE_URL) ||
     "https://aia-store-40131-default-rtdb.firebaseio.com",
-  projectId: process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || "aia-store-40131",
+  projectId:
+    cleanEnv(process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID) || "aia-store-40131",
   storageBucket:
-    process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET ||
+    cleanEnv(process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET) ||
     "aia-store-40131.firebasestorage.app",
   messagingSenderId:
-    process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID || "290331662057",
+    cleanEnv(process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID) || "290331662057",
   appId:
-    process.env.NEXT_PUBLIC_FIREBASE_APP_ID ||
+    cleanEnv(process.env.NEXT_PUBLIC_FIREBASE_APP_ID) ||
     "1:290331662057:web:ab9fa50602d3d800f04278",
   measurementId:
-    process.env.NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID || "G-MRDYXJD31W",
+    cleanEnv(process.env.NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID) || "G-MRDYXJD31W",
 }
 
 let analyticsInstance: Analytics | null = null

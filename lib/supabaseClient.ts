@@ -9,11 +9,13 @@ const DEFAULT_SUPABASE_URL = "https://fwzdgblpujqddqdlhpdr.supabase.co"
 const DEFAULT_SUPABASE_ANON_KEY =
   "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZ3emRnYmxwdWpxZGRxZGxocGRyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTY0NzQwODEsImV4cCI6MjExMjA1MDA4MX0.dRcRSBCyp7MmV7qxBa3ruCo2w8aPtPbOU_smbmyZtGo"
 
-const envUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() || ""
+const cleanEnv = (val?: string): string =>
+  (val || "").trim().replace(/^["']|["']$/g, "").trim()
+
+const envUrl = cleanEnv(process.env.NEXT_PUBLIC_SUPABASE_URL)
 const envKey =
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim() ||
-  process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim() ||
-  ""
+  cleanEnv(process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY) ||
+  cleanEnv(process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY)
 
 const supabaseUrl = envUrl || DEFAULT_SUPABASE_URL
 const supabaseAnonKey = envKey || DEFAULT_SUPABASE_ANON_KEY
@@ -145,7 +147,7 @@ export function extractSupabaseUserProfile(user: User | null | undefined): {
 async function isSupabaseGoogleProviderEnabled(): Promise<boolean> {
   try {
     const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 3000)
+    const timer = setTimeout(() => controller.abort(), 6000)
     const res = await fetch(`${supabaseUrl}/auth/v1/settings`, {
       headers: { apikey: supabaseAnonKey },
       cache: "no-store",
