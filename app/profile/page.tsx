@@ -345,14 +345,6 @@ export default function ProfilePage() {
               <span>Browse All Categories</span>
               <ChevronRight className="w-4 h-4 text-[#6B7280]" />
             </Link>
-
-            <Link
-              href="/admin/login"
-              className="w-full py-3 flex items-center justify-between text-xs font-medium text-[#252B35] hover:text-[#173B65] transition"
-            >
-              <span>Admin Portal</span>
-              <ChevronRight className="w-4 h-4 text-[#6B7280]" />
-            </Link>
           </div>
         </div>
 
