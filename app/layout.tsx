@@ -4,6 +4,8 @@ import "./globals.css"
 import HeaderWrapper from "@/components/HeaderWrapper"
 import BottomNavigation from "@/components/BottomNavigation"
 import Footer from "@/components/Footer"
+import OnboardingAuthGate from "@/components/OnboardingAuthGate"
+import StepProfileModal from "@/components/StepProfileModal"
 import PwaPrompt from "@/components/PwaPrompt"
 import { AppProvider } from "@/components/AppProvider"
 import GlobalDrawers from "@/components/GlobalDrawers"
@@ -228,6 +230,8 @@ export default function RootLayout({
           <main className="pb-0">{children}</main>
           <Footer />
           <GlobalDrawers />
+          <StepProfileModal />
+          <OnboardingAuthGate />
           <BottomNavigation />
         </AppProvider>
 

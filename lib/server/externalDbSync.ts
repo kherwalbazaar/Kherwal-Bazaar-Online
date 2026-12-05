@@ -1,0 +1,587 @@
+import type {
+  PaymentAndChargeSettings,
+} from "@/lib/pricing"
+import type {
+  OnlineCustomerProfileRecord,
+  PaymentTransactionRecord,
+  RefundRecord,
+  ServerOrderRecord,
+} from "./commerceStore"
+
+const DEFAULT_RTDB_URL = "https://aia-store-40131-default-rtdb.firebaseio.com"
+
+function getRtdbUrl(): string {
+  return (
+    process.env.NEXT_PUBLIC_FIREBASE_DATABASE_URL ||
+    DEFAULT_RTDB_URL
+  ).replace(/\/+$/, "")
+}
+
+function getSupabaseConfig(): { url: string; key: string } | null {
+  const url = (
+    process.env.SUPABASE_URL ||
+    process.env.NEXT_PUBLIC_SUPABASE_URL ||
+    ""
+  ).replace(/\/+$/, "")
+  const key =
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+    ""
+  if (!url || !key) return null
+  return { url, key }
+}
+
+export function sanitizeFirebaseKey(raw: string): string {
+  return String(raw || "item")
+    .trim()
+    .replace(/[.#$\[\]/]/g, "_")
+    .slice(0, 120)
+}
+
+function sanitizeCustomerKey(raw: string): string {
+  return sanitizeFirebaseKey(raw).toLowerCase()
+}
+
+function newerIso(a?: string | null, b?: string | null): number {
+  const ta = a ? new Date(a).getTime() : 0
+  const tb = b ? new Date(b).getTime() : 0
+  return (Number.isFinite(ta) ? ta : 0) - (Number.isFinite(tb) ? tb : 0)
+}
+
+async function fetchJsonWithTimeout<T>(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = 3500
+): Promise<{ ok: boolean; data: T | null }> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    const res = await fetch(url, {
+      ...init,
+      cache: "no-store",
+      signal: controller.signal,
+    })
+    if (!res.ok) return { ok: false, data: null }
+    const text = await res.text()
+    if (!text) return { ok: true, data: null }
+    return { ok: true, data: JSON.parse(text) as T }
+  } catch {
+    return { ok: false, data: null }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function supabaseUpsert(
+  table: string,
+  onConflict: string,
+  row: Record<string, unknown>
+): Promise<boolean> {
+  const sb = getSupabaseConfig()
+  if (!sb) return false
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 3500)
+  try {
+    const res = await fetch(
+      `${sb.url}/rest/v1/${table}?on_conflict=${encodeURIComponent(onConflict)}`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          apikey: sb.key,
+          Authorization: `Bearer ${sb.key}`,
+          Prefer: "resolution=merge-duplicates,return=minimal",
+        },
+        body: JSON.stringify(row),
+        signal: controller.signal,
+      }
+    )
+    return res.ok
+  } catch {
+    return false
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function supabaseSelect<T>(query: string): Promise<T[] | null> {
+  const sb = getSupabaseConfig()
+  if (!sb) return null
+  const res = await fetchJsonWithTimeout<T[]>(`${sb.url}/rest/v1/${query}`, {
+    headers: {
+      apikey: sb.key,
+      Authorization: `Bearer ${sb.key}`,
+    },
+  })
+  return res.ok && Array.isArray(res.data) ? res.data : null
+}
+
+// =============================================================================
+// Customer Profiles -> Firebase online/customers + Supabase online_customers
+// =============================================================================
+
+export async function syncCustomerProfileToExternalDbs(
+  record: OnlineCustomerProfileRecord
+): Promise<void> {
+  const rtdbUrl = getRtdbUrl()
+  const safeKey = sanitizeCustomerKey(record.key)
+
+  await Promise.allSettled([
+    fetchJsonWithTimeout(
+      `${rtdbUrl}/online/customers/${encodeURIComponent(safeKey)}.json`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(record),
+      }
+    ),
+    (async () => {
+      const baseRow = {
+        phone_or_key: record.key,
+        name: record.name,
+        phone: record.phone || "",
+        address: record.address || "",
+        updated_at: record.updatedAt,
+      }
+      const extendedRow = {
+        ...baseRow,
+        uid: record.uid || null,
+        email: record.email || null,
+        photo_url: record.photoUrl || null,
+        auth_provider: record.authProvider || null,
+        created_at: record.createdAt,
+      }
+      const ok = await supabaseUpsert(
+        "online_customers",
+        "phone_or_key",
+        extendedRow
+      )
+      if (!ok) {
+        await supabaseUpsert("online_customers", "phone_or_key", baseRow)
+      }
+    })(),
+  ])
+}
+
+// =============================================================================
+// Orders, Transactions & Refunds <-> Firebase online/* + Supabase
+// =============================================================================
+
+function toSupabaseOrderRow(o: ServerOrderRecord): Record<string, unknown> {
+  return {
+    order_id: o.orderId,
+    subtotal: Math.round(o.subtotal || 0),
+    product_discount: Math.round(o.productDiscount || 0),
+    coupon_discount: Math.round(o.couponDiscount || 0),
+    coupon_code: o.couponCode || null,
+    delivery_charge: Math.round(o.deliveryCharge || 0),
+    platform_fee: Math.round(o.platformFee || 0),
+    packaging_fee: Math.round(o.packagingFee || 0),
+    final_total: Math.round(o.finalTotal || 0),
+    currency: o.currency || "INR",
+    payment_method: o.paymentMode,
+    payment_gateway_method: o.paymentMethod || o.paymentMode,
+    advance_percentage: Math.round(o.advancePercentage || 100),
+    advance_amount: Math.round(o.advanceAmount || 0),
+    advance_payment_status: o.advancePaymentStatus || "PENDING",
+    advance_transaction_id: o.advanceTransactionId || null,
+    advance_paid_at: o.advancePaidAt || null,
+    remaining_cod_amount: Math.round(o.remainingCodAmount || 0),
+    cod_collected_amount: Math.round(o.codCollectedAmount || 0),
+    cod_collection_method: o.codCollectionMethod || null,
+    cod_collected_at: o.codCollectedAt || null,
+    payment_status: o.paymentStatus || "PENDING",
+    order_status: o.orderStatus || "PENDING_PAYMENT",
+    items_snapshot: o.items || [],
+    price_snapshot: o.priceSnapshot || {
+      subtotal: o.subtotal,
+      finalTotal: o.finalTotal,
+      deliveryCharge: o.deliveryCharge,
+      platformFee: o.platformFee,
+      packagingFee: o.packagingFee,
+    },
+    address_snapshot: o.customer || {},
+    created_at: o.createdAt,
+    updated_at: o.updatedAt,
+  }
+}
+
+export async function syncOrderMutationToExternalDbs(params: {
+  order?: ServerOrderRecord
+  transaction?: PaymentTransactionRecord | null
+  refund?: RefundRecord | null
+}): Promise<void> {
+  const { order, transaction, refund } = params
+  const rtdbUrl = getRtdbUrl()
+  const tasks: Promise<unknown>[] = []
+
+  if (order) {
+    tasks.push(
+      fetchJsonWithTimeout(
+        `${rtdbUrl}/online/orders/${encodeURIComponent(
+          sanitizeFirebaseKey(order.orderId)
+        )}.json`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(order),
+        }
+      ),
+      supabaseUpsert("orders", "order_id", toSupabaseOrderRow(order))
+    )
+  }
+
+  if (transaction) {
+    tasks.push(
+      fetchJsonWithTimeout(
+        `${rtdbUrl}/online/transactions/${encodeURIComponent(
+          sanitizeFirebaseKey(transaction.id)
+        )}.json`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(transaction),
+        }
+      ),
+      supabaseUpsert("payment_transactions", "id", {
+        id: transaction.id,
+        order_id: transaction.orderId,
+        transaction_type: transaction.transactionType,
+        payment_method: transaction.paymentMethod,
+        gateway_transaction_id: transaction.gatewayTransactionId,
+        amount_paise:
+          transaction.amountPaise || Math.round(transaction.amountRupees * 100),
+        currency: transaction.currency || "INR",
+        status: transaction.status,
+        verified_by: transaction.verifiedBy,
+        created_at: transaction.createdAt,
+      })
+    )
+  }
+
+  if (refund) {
+    tasks.push(
+      fetchJsonWithTimeout(
+        `${rtdbUrl}/online/refunds/${encodeURIComponent(
+          sanitizeFirebaseKey(refund.id)
+        )}.json`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(refund),
+        }
+      ),
+      supabaseUpsert("refund_records", "id", {
+        id: refund.id,
+        order_id: refund.orderId,
+        original_transaction_id: refund.originalTransactionId || null,
+        refund_amount_paise:
+          refund.refundAmountPaise || Math.round(refund.refundAmount * 100),
+        cancellation_fee_paise: Math.round((refund.cancellationFee || 0) * 100),
+        refund_transaction_id: refund.refundTransactionId,
+        status: refund.status,
+        reason: refund.reason,
+        refunded_at: refund.refundedAt,
+      })
+    )
+  }
+
+  await Promise.allSettled(tasks)
+}
+
+export async function pullOrdersFromExternalDbs(localData: {
+  orders: ServerOrderRecord[]
+  transactions: PaymentTransactionRecord[]
+  refunds: RefundRecord[]
+}): Promise<{
+  orders: ServerOrderRecord[]
+  transactions: PaymentTransactionRecord[]
+  refunds: RefundRecord[]
+  changed: boolean
+}> {
+  const rtdbUrl = getRtdbUrl()
+  const orderMap = new Map<string, ServerOrderRecord>()
+  const txMap = new Map<string, PaymentTransactionRecord>()
+  const refundMap = new Map<string, RefundRecord>()
+
+  for (const o of localData.orders) orderMap.set(o.orderId, o)
+  for (const t of localData.transactions) txMap.set(t.id, t)
+  for (const r of localData.refunds) refundMap.set(r.id, r)
+
+  let changed = false
+
+  const [fbOrdersRes, fbTxRes, fbRefundsRes, sbOrders] = await Promise.all([
+    fetchJsonWithTimeout<Record<string, ServerOrderRecord>>(
+      `${rtdbUrl}/online/orders.json`
+    ),
+    fetchJsonWithTimeout<Record<string, PaymentTransactionRecord>>(
+      `${rtdbUrl}/online/transactions.json`
+    ),
+    fetchJsonWithTimeout<Record<string, RefundRecord>>(
+      `${rtdbUrl}/online/refunds.json`
+    ),
+    supabaseSelect<Record<string, unknown>>(
+      "orders?select=*&order=created_at.desc"
+    ),
+  ])
+
+  if (fbOrdersRes.ok && fbOrdersRes.data && typeof fbOrdersRes.data === "object") {
+    for (const remote of Object.values(fbOrdersRes.data)) {
+      if (!remote?.orderId) continue
+      const existing = orderMap.get(remote.orderId)
+      if (!existing || newerIso(remote.updatedAt, existing.updatedAt) > 0) {
+        orderMap.set(remote.orderId, {
+          ...(existing || ({} as ServerOrderRecord)),
+          ...remote,
+        })
+        changed = true
+      }
+    }
+  }
+
+  if (sbOrders) {
+    for (const row of sbOrders) {
+      const orderId = String(row.order_id || "")
+      if (!orderId) continue
+      const updatedAt = String(row.updated_at || row.created_at || "")
+      const existing = orderMap.get(orderId)
+      if (!existing || newerIso(updatedAt, existing.updatedAt) > 0) {
+        const addr = (row.address_snapshot as Record<string, unknown>) || {}
+        const paymentMode = row.payment_method === "COD" ? "COD" : "ONLINE"
+        const mapped: ServerOrderRecord = {
+          ...(existing || ({} as ServerOrderRecord)),
+          orderId,
+          createdAt: String(row.created_at || existing?.createdAt || new Date().toISOString()),
+          updatedAt: updatedAt || existing?.updatedAt || new Date().toISOString(),
+          currency: "INR",
+          items: Array.isArray(row.items_snapshot)
+            ? (row.items_snapshot as ServerOrderRecord["items"])
+            : existing?.items || [],
+          priceSnapshot:
+            (row.price_snapshot as ServerOrderRecord["priceSnapshot"]) ||
+            existing?.priceSnapshot,
+          subtotal: Number(row.subtotal ?? existing?.subtotal ?? 0),
+          productDiscount: Number(row.product_discount ?? existing?.productDiscount ?? 0),
+          couponDiscount: Number(row.coupon_discount ?? existing?.couponDiscount ?? 0),
+          couponCode: row.coupon_code ? String(row.coupon_code) : null,
+          deliveryCharge: Number(row.delivery_charge ?? existing?.deliveryCharge ?? 0),
+          platformFee: Number(row.platform_fee ?? existing?.platformFee ?? 0),
+          packagingFee: Number(row.packaging_fee ?? existing?.packagingFee ?? 0),
+          finalTotal: Number(row.final_total ?? existing?.finalTotal ?? 0),
+          finalTotalPaise:
+            Number(row.final_total ?? existing?.finalTotal ?? 0) * 100,
+          paymentMode,
+          paymentMethod: String(
+            row.payment_gateway_method || row.payment_method || existing?.paymentMethod || paymentMode
+          ),
+          advancePercentage: Number(
+            row.advance_percentage ?? existing?.advancePercentage ?? (paymentMode === "COD" ? 20 : 100)
+          ),
+          advanceAmount: Number(row.advance_amount ?? existing?.advanceAmount ?? 0),
+          advanceAmountPaise:
+            Number(row.advance_amount ?? existing?.advanceAmount ?? 0) * 100,
+          advancePaymentStatus:
+            (row.advance_payment_status as ServerOrderRecord["advancePaymentStatus"]) ||
+            existing?.advancePaymentStatus ||
+            "PENDING",
+          advanceTransactionId: row.advance_transaction_id
+            ? String(row.advance_transaction_id)
+            : existing?.advanceTransactionId || null,
+          advancePaidAt: row.advance_paid_at
+            ? String(row.advance_paid_at)
+            : existing?.advancePaidAt || null,
+          remainingCodAmount: Number(
+            row.remaining_cod_amount ?? existing?.remainingCodAmount ?? 0
+          ),
+          codCollectedAmount: Number(
+            row.cod_collected_amount ?? existing?.codCollectedAmount ?? 0
+          ),
+          codCollectionMethod: row.cod_collection_method
+            ? String(row.cod_collection_method)
+            : existing?.codCollectionMethod || null,
+          codCollectedAt: row.cod_collected_at
+            ? String(row.cod_collected_at)
+            : existing?.codCollectedAt || null,
+          paymentStatus:
+            (row.payment_status as ServerOrderRecord["paymentStatus"]) ||
+            existing?.paymentStatus ||
+            "PENDING",
+          orderStatus:
+            (row.order_status as ServerOrderRecord["orderStatus"]) ||
+            existing?.orderStatus ||
+            "PENDING_PAYMENT",
+          customer: existing?.customer || {
+            name: String(addr.name || "Online Customer"),
+            phone: String(addr.phone || ""),
+            address: String(addr.address || ""),
+            addressLabel: addr.addressLabel ? String(addr.addressLabel) : undefined,
+            note: addr.note ? String(addr.note) : undefined,
+          },
+          refundRecord: existing?.refundRecord ?? null,
+        }
+        orderMap.set(orderId, mapped)
+        changed = true
+      }
+    }
+  }
+
+  if (fbTxRes.ok && fbTxRes.data && typeof fbTxRes.data === "object") {
+    for (const tx of Object.values(fbTxRes.data)) {
+      if (tx?.id && !txMap.has(tx.id)) {
+        txMap.set(tx.id, tx)
+        changed = true
+      }
+    }
+  }
+
+  if (fbRefundsRes.ok && fbRefundsRes.data && typeof fbRefundsRes.data === "object") {
+    for (const refRec of Object.values(fbRefundsRes.data)) {
+      if (refRec?.id && !refundMap.has(refRec.id)) {
+        refundMap.set(refRec.id, refRec)
+        changed = true
+      }
+    }
+  }
+
+  return {
+    orders: Array.from(orderMap.values()).sort((a, b) =>
+      newerIso(b.createdAt, a.createdAt)
+    ),
+    transactions: Array.from(txMap.values()).sort((a, b) =>
+      newerIso(b.createdAt, a.createdAt)
+    ),
+    refunds: Array.from(refundMap.values()).sort((a, b) =>
+      newerIso(b.refundedAt, a.refundedAt)
+    ),
+    changed,
+  }
+}
+
+// =============================================================================
+// Settings <-> Firebase online/settings + Supabase payment_charge_settings
+// =============================================================================
+
+export async function syncSettingsToExternalDbs(
+  settings: PaymentAndChargeSettings
+): Promise<void> {
+  const rtdbUrl = getRtdbUrl()
+  await Promise.allSettled([
+    fetchJsonWithTimeout(`${rtdbUrl}/online/settings.json`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(settings),
+    }),
+    supabaseUpsert("payment_charge_settings", "id", {
+      id: "default",
+      delivery_enabled: settings.deliveryEnabled,
+      standard_delivery_fee_paise: Math.round(settings.standardDeliveryFee * 100),
+      free_delivery_threshold_paise: Math.round(
+        settings.freeDeliveryThreshold * 100
+      ),
+      default_estimated_delivery: settings.defaultEstimatedDelivery,
+      pin_code_rules: settings.pinCodeRules,
+      platform_fee_enabled: settings.platformFeeEnabled,
+      platform_fee_paise: Math.round(settings.platformFee * 100),
+      packaging_fee_enabled: settings.packagingFeeEnabled,
+      packaging_fee_paise: Math.round(settings.packagingFee * 100),
+      cod_enabled: settings.codEnabled,
+      cod_advance_percentage: settings.codAdvancePercentage,
+      cod_min_order_paise: Math.round(settings.codMinOrderAmount * 100),
+      cod_max_order_paise: Math.round(settings.codMaxOrderAmount * 100),
+      allow_partial_cod_collection: settings.allowPartialCodCollection,
+      prepaid_enabled: settings.prepaidEnabled,
+      prepaid_advance_percentage: settings.prepaidAdvancePercentage,
+      coupons: settings.coupons,
+      refund_policy: settings.refundPolicy,
+      updated_at: settings.updatedAt,
+    }),
+  ])
+}
+
+export async function pullSettingsFromExternalDbs(
+  localSettings: PaymentAndChargeSettings
+): Promise<{ settings: PaymentAndChargeSettings; updatedFromRemote: boolean }> {
+  const rtdbUrl = getRtdbUrl()
+  let best = localSettings
+  let updatedFromRemote = false
+
+  const [fbRes, sbRows] = await Promise.all([
+    fetchJsonWithTimeout<Partial<PaymentAndChargeSettings>>(
+      `${rtdbUrl}/online/settings.json`
+    ),
+    supabaseSelect<Record<string, unknown>>(
+      "payment_charge_settings?id=eq.default&select=*"
+    ),
+  ])
+
+  if (fbRes.ok && fbRes.data && typeof fbRes.data === "object") {
+    const fb = fbRes.data
+    if (newerIso(fb.updatedAt, best.updatedAt) > 0) {
+      best = {
+        ...best,
+        ...fb,
+        paytmEnabled: fb.paytmEnabled ?? best.paytmEnabled,
+        manualUpiFallbackEnabled:
+          fb.manualUpiFallbackEnabled ?? best.manualUpiFallbackEnabled,
+        refundPolicy: {
+          ...best.refundPolicy,
+          ...(fb.refundPolicy || {}),
+        },
+      }
+      updatedFromRemote = true
+    }
+  }
+
+  if (sbRows && sbRows[0]) {
+    const s = sbRows[0]
+    const sbUpdatedAt = String(s.updated_at || "")
+    if (newerIso(sbUpdatedAt, best.updatedAt) > 0) {
+      best = {
+        ...best,
+        deliveryEnabled: Boolean(s.delivery_enabled),
+        standardDeliveryFee: Math.round(
+          Number(s.standard_delivery_fee_paise || 0) / 100
+        ),
+        freeDeliveryThreshold: Math.round(
+          Number(s.free_delivery_threshold_paise || 0) / 100
+        ),
+        defaultEstimatedDelivery: String(
+          s.default_estimated_delivery || best.defaultEstimatedDelivery
+        ),
+        pinCodeRules: Array.isArray(s.pin_code_rules)
+          ? (s.pin_code_rules as PaymentAndChargeSettings["pinCodeRules"])
+          : best.pinCodeRules,
+        platformFeeEnabled: Boolean(s.platform_fee_enabled),
+        platformFee: Math.round(Number(s.platform_fee_paise || 0) / 100),
+        packagingFeeEnabled: Boolean(s.packaging_fee_enabled),
+        packagingFee: Math.round(Number(s.packaging_fee_paise || 0) / 100),
+        codEnabled: Boolean(s.cod_enabled),
+        codAdvancePercentage: Number(s.cod_advance_percentage || 20),
+        codMinOrderAmount: Math.round(
+          Number(s.cod_min_order_paise || 0) / 100
+        ),
+        codMaxOrderAmount: Math.round(
+          Number(s.cod_max_order_paise || 0) / 100
+        ),
+        allowPartialCodCollection: Boolean(s.allow_partial_cod_collection),
+        prepaidEnabled: Boolean(s.prepaid_enabled),
+        prepaidAdvancePercentage: Number(s.prepaid_advance_percentage || 100),
+        coupons: Array.isArray(s.coupons)
+          ? (s.coupons as PaymentAndChargeSettings["coupons"])
+          : best.coupons,
+        refundPolicy:
+          s.refund_policy && typeof s.refund_policy === "object"
+            ? {
+                ...best.refundPolicy,
+                ...(s.refund_policy as PaymentAndChargeSettings["refundPolicy"]),
+              }
+            : best.refundPolicy,
+        updatedAt: sbUpdatedAt || best.updatedAt,
+      }
+      updatedFromRemote = true
+    }
+  }
+
+  return { settings: best, updatedFromRemote }
+}

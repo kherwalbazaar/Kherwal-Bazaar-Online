@@ -34,6 +34,7 @@ export default function CartPage() {
     removeFromCart,
     clearCart,
     setCheckoutItems,
+    requireProfileForAction,
     profile,
   } = useApp()
 
@@ -320,7 +321,12 @@ export default function CartPage() {
               </button>
               <button
                 type="button"
-                onClick={() => setCheckoutItems(cart)}
+                onClick={() =>
+                  requireProfileForAction(
+                    "Complete your profile to proceed to Checkout",
+                    () => setCheckoutItems(cart)
+                  )
+                }
                 className="flex-1 bg-[#173B65] hover:bg-[#122E50] text-white font-bold text-sm py-3 rounded-xl flex items-center justify-center gap-2 shadow-sm transition active:scale-[0.99]"
               >
                 <Lock className="w-4 h-4" />

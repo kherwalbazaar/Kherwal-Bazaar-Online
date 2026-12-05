@@ -28,6 +28,7 @@ export default function GlobalDrawers() {
     cartOpen,
     setCartOpen,
     setCheckoutItems,
+    requireProfileForAction,
     notificationsOpen,
     setNotificationsOpen,
     messagesOpen,
@@ -133,7 +134,12 @@ export default function GlobalDrawers() {
 
                           <button
                             type="button"
-                            onClick={() => setCheckoutItems([item])}
+                            onClick={() =>
+                              requireProfileForAction(
+                                "Complete your profile to proceed with Buy Now",
+                                () => setCheckoutItems([item])
+                              )
+                            }
                             className="inline-flex items-center gap-1 bg-[#173B65] hover:bg-[#122E50] text-white text-[11px] font-semibold px-2.5 py-1 rounded-lg shadow-sm transition active:scale-95"
                           >
                             <Zap className="w-3 h-3" />
@@ -180,7 +186,12 @@ export default function GlobalDrawers() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setCheckoutItems(cart)}
+                    onClick={() =>
+                      requireProfileForAction(
+                        "Complete your profile to proceed to Checkout",
+                        () => setCheckoutItems(cart)
+                      )
+                    }
                     className="flex-1 bg-[#173B65] hover:bg-[#122E50] text-white font-bold text-xs py-3 rounded-xl flex items-center justify-center gap-1.5 shadow-sm transition"
                   >
                     <Lock className="w-3.5 h-3.5" />

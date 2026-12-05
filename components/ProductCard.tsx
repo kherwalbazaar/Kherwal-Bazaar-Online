@@ -12,7 +12,7 @@ export default function ProductCard({
   product: Product
   compact?: boolean
 }) {
-  const { isWishlisted, toggleWishlist } = useApp()
+  const { isWishlisted, toggleWishlist, requireProfileForAction } = useApp()
   const liked = isWishlisted(product.slug)
   const finalPrice = product.sellingPrice ?? product.price
   const hasDiscount =
@@ -38,7 +38,14 @@ export default function ProductCard({
           onClick={(e) => {
             e.preventDefault()
             e.stopPropagation()
-            toggleWishlist(product)
+            if (liked) {
+              toggleWishlist(product)
+              return
+            }
+            requireProfileForAction(
+              "Complete your profile to save items to your Wishlist",
+              () => toggleWishlist(product)
+            )
           }}
           aria-label={liked ? "Remove from wishlist" : "Add to wishlist"}
           className={`absolute top-2 left-2 z-10 w-8 h-8 rounded-full border shadow-sm flex items-center justify-center hover:scale-105 active:scale-95 transition ${

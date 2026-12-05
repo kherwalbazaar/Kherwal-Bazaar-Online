@@ -1,6 +1,6 @@
 "use client"
 
-import React, { createContext, useCallback, useContext, useEffect, useState } from "react"
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react"
 import type { Product } from "@/lib/getProducts"
 import {
   formatStructuredAddress,
@@ -12,6 +12,14 @@ import {
   type PaymentAndChargeSettings,
 } from "@/lib/pricing"
 import type { ServerOrderRecord } from "@/lib/server/commerceStore"
+import type { AppLanguage } from "@/lib/profileTranslations"
+import {
+  getFirebaseUserPhotoUrl,
+  initFirebaseAnalytics,
+  signOutFirebaseAuth,
+  subscribeFirebaseAuth,
+  syncFirebaseCustomerProfile,
+} from "@/lib/firebaseClient"
 
 export type CartItem = {
   slug: string
@@ -26,9 +34,44 @@ export type CartItem = {
 export type UserProfile = {
   name: string
   phone: string
+  email?: string
+  uid?: string
+  photoUrl?: string
+  authProvider?: "guest" | "phone" | "google"
   address: string
   structuredAddress?: StructuredAddress
   isMember: boolean
+}
+
+export type AuthSession = {
+  isAuthenticated: boolean
+  provider: "phone" | "google"
+  uid?: string
+  name: string
+  phone: string
+  email?: string
+  photoUrl?: string
+  signedInAt: string
+}
+
+export type GarmentSizes = {
+  topShirt: string
+  bottomTrouser: string
+  footwear: string
+  notes: string
+}
+
+export type RefundPreference = {
+  method: "UPI" | "BANK"
+  upiId: string
+  accountHolder: string
+  accountNumber: string
+  ifsc: string
+}
+
+export type NotificationPreferences = {
+  orderUpdates: boolean
+  offersAndPromos: boolean
 }
 
 type SaveAddressInput = {
@@ -54,6 +97,34 @@ type AppContextValue = {
   isWishlisted: (slug: string) => boolean
   profile: UserProfile
   updateProfile: (next: Partial<UserProfile>) => void
+  authSession: AuthSession | null
+  isAuthenticated: boolean
+  hydrated: boolean
+  onboardingSeen: boolean
+  markOnboardingSeen: () => void
+  profileGateOpen: boolean
+  profileGateReason: string | null
+  requireProfileForAction: (reason: string, action: () => void) => void
+  closeProfileGate: () => void
+  completeProfileGate: () => void
+  signInAccount: (input: {
+    provider: "phone" | "google"
+    uid?: string
+    name: string
+    phone?: string
+    email?: string
+    photoUrl?: string
+  }) => void
+  signOutAccount: () => Promise<void>
+  clearGuestData: () => void
+  garmentSizes: GarmentSizes
+  updateGarmentSizes: (next: Partial<GarmentSizes>) => void
+  refundPreference: RefundPreference
+  updateRefundPreference: (next: Partial<RefundPreference>) => void
+  appLanguage: AppLanguage
+  setAppLanguage: (lang: AppLanguage) => void
+  notificationPrefs: NotificationPreferences
+  updateNotificationPrefs: (next: Partial<NotificationPreferences>) => void
   savedAddresses: SavedAddress[]
   addSavedAddress: (input: SaveAddressInput) => SavedAddress
   updateSavedAddress: (id: string, input: Partial<SaveAddressInput>) => void
@@ -79,8 +150,30 @@ type AppContextValue = {
 const DEFAULT_PROFILE: UserProfile = {
   name: "Kherwal Guest",
   phone: "",
+  email: "",
+  authProvider: "guest",
   address: "Bahanada, Khunta, Mayurbhanj",
   isMember: true,
+}
+
+const DEFAULT_GARMENT_SIZES: GarmentSizes = {
+  topShirt: "",
+  bottomTrouser: "",
+  footwear: "",
+  notes: "",
+}
+
+const DEFAULT_REFUND_PREFERENCE: RefundPreference = {
+  method: "UPI",
+  upiId: "",
+  accountHolder: "",
+  accountNumber: "",
+  ifsc: "",
+}
+
+const DEFAULT_NOTIFICATION_PREFS: NotificationPreferences = {
+  orderUpdates: true,
+  offersAndPromos: true,
 }
 
 const AppContext = createContext<AppContextValue | null>(null)
@@ -90,6 +183,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [couponCode, setCouponCode] = useState<string>("")
   const [wishlist, setWishlist] = useState<Product[]>([])
   const [profile, setProfile] = useState<UserProfile>(DEFAULT_PROFILE)
+  const [authSession, setAuthSession] = useState<AuthSession | null>(null)
+  const [onboardingSeen, setOnboardingSeen] = useState<boolean>(true)
+  const [profileGateOpen, setProfileGateOpen] = useState(false)
+  const [profileGateReason, setProfileGateReason] = useState<string | null>(null)
+  const [pendingAction, setPendingAction] = useState<(() => void) | null>(null)
+  const [garmentSizes, setGarmentSizes] = useState<GarmentSizes>(DEFAULT_GARMENT_SIZES)
+  const [refundPreference, setRefundPreference] = useState<RefundPreference>(
+    DEFAULT_REFUND_PREFERENCE
+  )
+  const [appLanguage, setAppLanguageState] = useState<AppLanguage>("en")
+  const [notificationPrefs, setNotificationPrefs] = useState<NotificationPreferences>(
+    DEFAULT_NOTIFICATION_PREFS
+  )
   const [savedAddresses, setSavedAddresses] = useState<SavedAddress[]>([])
   const [paymentSettings, setPaymentSettings] = useState<PaymentAndChargeSettings>(
     DEFAULT_PAYMENT_CHARGE_SETTINGS
@@ -97,6 +203,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [orderIds, setOrderIds] = useState<string[]>([])
   const [orders, setOrders] = useState<ServerOrderRecord[]>([])
   const [hydrated, setHydrated] = useState(false)
+  const lastSyncedProfileKeyRef = useRef<string>("")
 
   const [cartOpen, setCartOpen] = useState(false)
   const [checkoutItems, setCheckoutItems] = useState<CartItem[] | null>(null)
@@ -152,6 +259,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const savedCoupon = localStorage.getItem("kb_coupon")
       const savedWishlist = localStorage.getItem("kb_wishlist")
       const savedProfileRaw = localStorage.getItem("kb_profile")
+      const savedAuthRaw = localStorage.getItem("kb_auth_session")
+      const savedOnboardingSeen = localStorage.getItem("kb_onboarding_seen")
+      const savedSizesRaw = localStorage.getItem("kb_garment_sizes")
+      const savedRefundRaw = localStorage.getItem("kb_refund_pref")
+      const savedLangRaw = localStorage.getItem("kb_app_language")
+      const savedNotifRaw = localStorage.getItem("kb_notification_prefs")
       const savedAddressesRaw = localStorage.getItem("kb_addresses")
       const savedOrderIdsRaw = localStorage.getItem("kb_order_ids")
 
@@ -163,6 +276,33 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (savedProfileRaw) {
         loadedProfile = { ...DEFAULT_PROFILE, ...JSON.parse(savedProfileRaw) }
         setProfile(loadedProfile)
+      }
+      let hasAuth = false
+      if (savedAuthRaw) {
+        const parsedAuth = JSON.parse(savedAuthRaw) as AuthSession | null
+        if (parsedAuth?.isAuthenticated) {
+          setAuthSession(parsedAuth)
+          hasAuth = true
+        }
+      }
+      setOnboardingSeen(savedOnboardingSeen === "true" || hasAuth)
+      if (savedSizesRaw) {
+        setGarmentSizes({ ...DEFAULT_GARMENT_SIZES, ...JSON.parse(savedSizesRaw) })
+      }
+      if (savedRefundRaw) {
+        setRefundPreference({
+          ...DEFAULT_REFUND_PREFERENCE,
+          ...JSON.parse(savedRefundRaw),
+        })
+      }
+      if (savedLangRaw === "en" || savedLangRaw === "or" || savedLangRaw === "sat") {
+        setAppLanguageState(savedLangRaw)
+      }
+      if (savedNotifRaw) {
+        setNotificationPrefs({
+          ...DEFAULT_NOTIFICATION_PREFS,
+          ...JSON.parse(savedNotifRaw),
+        })
       }
 
       if (savedAddressesRaw) {
@@ -230,6 +370,160 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       localStorage.setItem("kb_profile", JSON.stringify(profile))
     } catch {}
   }, [profile, hydrated])
+
+  useEffect(() => {
+    if (!hydrated) return
+    try {
+      if (authSession) {
+        localStorage.setItem("kb_auth_session", JSON.stringify(authSession))
+      } else {
+        localStorage.removeItem("kb_auth_session")
+      }
+    } catch {}
+  }, [authSession, hydrated])
+
+  useEffect(() => {
+    if (!hydrated) return
+    try {
+      localStorage.setItem("kb_garment_sizes", JSON.stringify(garmentSizes))
+    } catch {}
+  }, [garmentSizes, hydrated])
+
+  useEffect(() => {
+    if (!hydrated) return
+    try {
+      localStorage.setItem("kb_refund_pref", JSON.stringify(refundPreference))
+    } catch {}
+  }, [refundPreference, hydrated])
+
+  useEffect(() => {
+    if (!hydrated) return
+    try {
+      localStorage.setItem("kb_app_language", appLanguage)
+    } catch {}
+  }, [appLanguage, hydrated])
+
+  useEffect(() => {
+    if (!hydrated) return
+    try {
+      localStorage.setItem("kb_notification_prefs", JSON.stringify(notificationPrefs))
+    } catch {}
+  }, [notificationPrefs, hydrated])
+
+  useEffect(() => {
+    if (!hydrated || !authSession?.isAuthenticated) {
+      if (!authSession?.isAuthenticated) {
+        lastSyncedProfileKeyRef.current = ""
+      }
+      return
+    }
+
+    const cleanName = (profile.name || authSession.name || "").trim()
+    const cleanPhone = (profile.phone || authSession.phone || "").trim()
+    const cleanEmail = (profile.email || authSession.email || "").trim()
+    const cleanUid = (profile.uid || authSession.uid || "").trim()
+    const cleanPhoto = (profile.photoUrl || authSession.photoUrl || "").trim()
+    const cleanProvider =
+      profile.authProvider && profile.authProvider !== "guest"
+        ? profile.authProvider
+        : authSession.provider
+    const cleanAddress = (profile.address || "").trim()
+
+    if (!cleanUid && !cleanPhone && !cleanEmail && (!cleanName || cleanName === "Kherwal Guest")) {
+      return
+    }
+
+    const fingerprint = JSON.stringify({
+      uid: cleanUid,
+      name: cleanName,
+      phone: cleanPhone,
+      email: cleanEmail,
+      photoUrl: cleanPhoto,
+      authProvider: cleanProvider,
+      address: cleanAddress,
+      structuredAddress: profile.structuredAddress ?? null,
+    })
+
+    if (lastSyncedProfileKeyRef.current === fingerprint) return
+    lastSyncedProfileKeyRef.current = fingerprint
+
+    const payload = {
+      uid: cleanUid || undefined,
+      name: cleanName || "Kherwal Member",
+      phone: cleanPhone,
+      email: cleanEmail || undefined,
+      photoUrl: cleanPhoto || undefined,
+      authProvider: cleanProvider,
+      address: cleanAddress,
+      structuredAddress: profile.structuredAddress,
+    }
+
+    void fetch("/api/customers", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }).catch(() => {
+      // Non-blocking; retry on next profile change if offline
+    })
+
+    void syncFirebaseCustomerProfile(payload)
+  }, [
+    hydrated,
+    authSession?.isAuthenticated,
+    authSession?.provider,
+    authSession?.uid,
+    authSession?.name,
+    authSession?.phone,
+    authSession?.email,
+    authSession?.photoUrl,
+    profile.uid,
+    profile.name,
+    profile.phone,
+    profile.email,
+    profile.photoUrl,
+    profile.authProvider,
+    profile.address,
+    profile.structuredAddress,
+  ])
+
+  useEffect(() => {
+    void initFirebaseAnalytics()
+    const unsubscribe = subscribeFirebaseAuth((fbUser) => {
+      if (!fbUser) return
+      const provider: "phone" | "google" = fbUser.email ? "google" : "phone"
+      const nextName =
+        fbUser.displayName?.trim() ||
+        (fbUser.phoneNumber ? `Member ${fbUser.phoneNumber.slice(-4)}` : "Kherwal Member")
+      const nextPhone = fbUser.phoneNumber || ""
+      const nextEmail = fbUser.email || ""
+      const nextPhoto = getFirebaseUserPhotoUrl(fbUser) || ""
+
+      setAuthSession({
+        isAuthenticated: true,
+        provider,
+        uid: fbUser.uid,
+        name: nextName,
+        phone: nextPhone,
+        email: nextEmail || undefined,
+        photoUrl: nextPhoto || undefined,
+        signedInAt: new Date().toISOString(),
+      })
+      setOnboardingSeen(true)
+      try {
+        localStorage.setItem("kb_onboarding_seen", "true")
+      } catch {}
+      setProfile((prev) => ({
+        ...prev,
+        uid: fbUser.uid,
+        authProvider: provider,
+        name: prev.name === "Kherwal Guest" ? nextName : prev.name || nextName,
+        phone: prev.phone || nextPhone,
+        email: nextEmail || prev.email,
+        photoUrl: nextPhoto || prev.photoUrl,
+      }))
+    })
+    return () => unsubscribe()
+  }, [])
 
   useEffect(() => {
     if (!hydrated) return
@@ -400,7 +694,146 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     wishlist.some((p) => p.slug === slug)
 
   const updateProfile = (next: Partial<UserProfile>) => {
-    setProfile((prev) => ({ ...prev, ...next }))
+    setProfile((prev) => {
+      const updated = { ...prev, ...next }
+      setAuthSession((curr) =>
+        curr?.isAuthenticated
+          ? {
+              ...curr,
+              name: updated.name,
+              phone: updated.phone,
+              email: updated.email,
+            }
+          : curr
+      )
+      return updated
+    })
+  }
+
+  const signInAccount = (input: {
+    provider: "phone" | "google"
+    uid?: string
+    name: string
+    phone?: string
+    email?: string
+    photoUrl?: string
+  }) => {
+    const cleanName = input.name.trim() || "Kherwal Member"
+    const cleanPhone = (input.phone || "").trim()
+    const cleanEmail = (input.email || "").trim()
+    const cleanPhoto = (input.photoUrl || "").trim()
+    setAuthSession({
+      isAuthenticated: true,
+      provider: input.provider,
+      uid: input.uid,
+      name: cleanName,
+      phone: cleanPhone,
+      email: cleanEmail || undefined,
+      photoUrl: cleanPhoto || undefined,
+      signedInAt: new Date().toISOString(),
+    })
+    setOnboardingSeen(true)
+    try {
+      localStorage.setItem("kb_onboarding_seen", "true")
+    } catch {}
+    setProfile((prev) => ({
+      ...prev,
+      uid: input.uid ?? prev.uid,
+      authProvider: input.provider,
+      name: cleanName,
+      phone: cleanPhone || prev.phone,
+      email: cleanEmail || prev.email,
+      photoUrl: cleanPhoto || prev.photoUrl,
+    }))
+  }
+
+  const markOnboardingSeen = useCallback(() => {
+    setOnboardingSeen(true)
+    try {
+      localStorage.setItem("kb_onboarding_seen", "true")
+    } catch {}
+  }, [])
+
+  const requireProfileForAction = useCallback(
+    (reason: string, action: () => void) => {
+      if (authSession?.isAuthenticated) {
+        action()
+        return
+      }
+      setProfileGateReason(reason)
+      setPendingAction(() => action)
+      setProfileGateOpen(true)
+    },
+    [authSession?.isAuthenticated]
+  )
+
+  const closeProfileGate = useCallback(() => {
+    setProfileGateOpen(false)
+    setProfileGateReason(null)
+    setPendingAction(null)
+  }, [])
+
+  const completeProfileGate = useCallback(() => {
+    const actionToRun = pendingAction
+    setProfileGateOpen(false)
+    setProfileGateReason(null)
+    setPendingAction(null)
+    if (actionToRun) {
+      setTimeout(() => {
+        actionToRun()
+      }, 0)
+    }
+  }, [pendingAction])
+
+  const signOutAccount = async () => {
+    await signOutFirebaseAuth()
+    setAuthSession(null)
+    setProfile({
+      ...DEFAULT_PROFILE,
+      address: profile.address,
+      structuredAddress: profile.structuredAddress,
+    })
+  }
+
+  const clearGuestData = () => {
+    setAuthSession(null)
+    setProfile(DEFAULT_PROFILE)
+    setCart([])
+    setCouponCode("")
+    setWishlist([])
+    setSavedAddresses([])
+    setGarmentSizes(DEFAULT_GARMENT_SIZES)
+    setRefundPreference(DEFAULT_REFUND_PREFERENCE)
+    setNotificationPrefs(DEFAULT_NOTIFICATION_PREFS)
+    setAppLanguageState("en")
+    try {
+      localStorage.removeItem("kb_auth_session")
+      localStorage.removeItem("kb_profile")
+      localStorage.removeItem("kb_cart")
+      localStorage.removeItem("kb_coupon")
+      localStorage.removeItem("kb_wishlist")
+      localStorage.removeItem("kb_addresses")
+      localStorage.removeItem("kb_garment_sizes")
+      localStorage.removeItem("kb_refund_pref")
+      localStorage.removeItem("kb_notification_prefs")
+      localStorage.removeItem("kb_app_language")
+    } catch {}
+  }
+
+  const updateGarmentSizes = (next: Partial<GarmentSizes>) => {
+    setGarmentSizes((prev) => ({ ...prev, ...next }))
+  }
+
+  const updateRefundPreference = (next: Partial<RefundPreference>) => {
+    setRefundPreference((prev) => ({ ...prev, ...next }))
+  }
+
+  const setAppLanguage = (lang: AppLanguage) => {
+    setAppLanguageState(lang)
+  }
+
+  const updateNotificationPrefs = (next: Partial<NotificationPreferences>) => {
+    setNotificationPrefs((prev) => ({ ...prev, ...next }))
   }
 
   const recordCustomerOrder = (order: ServerOrderRecord) => {
@@ -456,6 +889,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         isWishlisted,
         profile,
         updateProfile,
+        authSession,
+        isAuthenticated: Boolean(authSession?.isAuthenticated),
+        hydrated,
+        onboardingSeen,
+        markOnboardingSeen,
+        profileGateOpen,
+        profileGateReason,
+        requireProfileForAction,
+        closeProfileGate,
+        completeProfileGate,
+        signInAccount,
+        signOutAccount,
+        clearGuestData,
+        garmentSizes,
+        updateGarmentSizes,
+        refundPreference,
+        updateRefundPreference,
+        appLanguage,
+        setAppLanguage,
+        notificationPrefs,
+        updateNotificationPrefs,
         savedAddresses,
         addSavedAddress,
         updateSavedAddress,

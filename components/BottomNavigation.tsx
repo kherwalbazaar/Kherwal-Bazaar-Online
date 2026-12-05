@@ -5,10 +5,12 @@ import Link from "next/link"
 import { usePathname } from "next/navigation"
 import { Home, Heart, ShoppingBag, ShoppingCart, User } from "lucide-react"
 import { useApp } from "./AppProvider"
+import ProfileAvatar from "./ProfileAvatar"
 
 export default function BottomNavigation() {
   const pathname = usePathname()
-  const { cartCount, wishlist } = useApp()
+  const { cartCount, wishlist, profile, authSession, isAuthenticated } = useApp()
+  const profilePhotoUrl = profile.photoUrl || authSession?.photoUrl
   const [isVisible, setIsVisible] = useState(true)
 
   useEffect(() => {
@@ -124,7 +126,17 @@ export default function BottomNavigation() {
               const ActiveIcon = activeItem.icon
               return (
                 <>
-                  <ActiveIcon className="w-5 h-5 text-[#173B65] stroke-[2.2]" />
+                  {activeItem.href === "/profile" ? (
+                    <ProfileAvatar
+                      photoUrl={profilePhotoUrl}
+                      name={profile.name}
+                      isAuthenticated={isAuthenticated}
+                      className="w-9 h-9"
+                      iconClassName="w-5 h-5 text-[#173B65] stroke-[2.2]"
+                    />
+                  ) : (
+                    <ActiveIcon className="w-5 h-5 text-[#173B65] stroke-[2.2]" />
+                  )}
                   {activeItem.badge > 0 && (
                     <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#087F5B] text-white text-[10px] font-bold flex items-center justify-center shadow ring-2 ring-[#173B65]">
                       {activeItem.badge > 99 ? "99+" : activeItem.badge}
@@ -152,7 +164,17 @@ export default function BottomNavigation() {
                       isCurrent ? "opacity-0 scale-75 h-5" : "opacity-100 h-5 flex items-center"
                     }`}
                   >
-                    <Icon className="w-[19px] h-[19px] text-white/80 stroke-[1.8]" />
+                    {item.href === "/profile" ? (
+                      <ProfileAvatar
+                        photoUrl={profilePhotoUrl}
+                        name={profile.name}
+                        isAuthenticated={isAuthenticated}
+                        className="w-5 h-5 ring-1 ring-white/80"
+                        iconClassName="w-[19px] h-[19px] text-white/80 stroke-[1.8]"
+                      />
+                    ) : (
+                      <Icon className="w-[19px] h-[19px] text-white/80 stroke-[1.8]" />
+                    )}
                     {!isCurrent && item.badge > 0 && (
                       <span className="absolute -top-1.5 -right-2.5 min-w-[15px] h-[15px] px-1 rounded-full bg-[#087F5B] text-white text-[9px] font-bold flex items-center justify-center">
                         {item.badge > 99 ? "99+" : item.badge}

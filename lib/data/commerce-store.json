@@ -34,6 +34,8 @@
     "allowPartialCodCollection": false,
     "prepaidEnabled": true,
     "prepaidAdvancePercentage": 100,
+    "paytmEnabled": true,
+    "manualUpiFallbackEnabled": true,
     "coupons": [
       {
         "code": "KHERWAL50",
@@ -172,5 +174,33 @@
     }
   ],
   "refunds": [],
+  "customers": [
+    {
+      "key": "9583252256",
+      "uid": "QHkoIJJx7RVNpMop7Mka7fz0bEa2",
+      "name": "SantalGPT",
+      "phone": "9583252256",
+      "email": "santalgpt@gmail.com",
+      "photoUrl": "https://lh3.googleusercontent.com/a/ACg8ocJwZtTRt_Hu40RePs4Cr0iXAmYwHYQKuFKtiioM6FF05mZlTJU=s96-c",
+      "authProvider": "google",
+      "address": "Khunta, Khunta, Mayurbhanj, Odisha, PIN 757019, India",
+      "structuredAddress": {
+        "countryId": "IN",
+        "countryName": "India",
+        "stateId": "IN-21",
+        "stateName": "Odisha",
+        "districtId": "IN-D-365",
+        "districtName": "Mayurbhanj",
+        "blockId": "IN-B-3499",
+        "blockName": "Khunta",
+        "blockLgdCode": null,
+        "village": "Khunta",
+        "fullAddress": "",
+        "pinCode": "757019"
+      },
+      "createdAt": "2026-12-05T11:49:17.425Z",
+      "updatedAt": "2026-12-05T11:49:17.425Z"
+    }
+  ],
   "processedWebhookIds": []
 }

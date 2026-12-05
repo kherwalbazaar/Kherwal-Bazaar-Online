@@ -11,6 +11,13 @@ import {
 import { getProducts } from "@/lib/getProducts"
 import type { StructuredAddress } from "@/lib/address"
 import { signCheckoutIntent, verifyCheckoutIntent } from "./paymentCrypto"
+import {
+  pullOrdersFromExternalDbs,
+  pullSettingsFromExternalDbs,
+  syncCustomerProfileToExternalDbs,
+  syncOrderMutationToExternalDbs,
+  syncSettingsToExternalDbs,
+} from "./externalDbSync"
 
 export type OrderStatus =
   | "PENDING_PAYMENT"
@@ -135,12 +142,27 @@ export type ServerOrderRecord = {
   refundRecord?: RefundRecord | null
 }
 
+export type OnlineCustomerProfileRecord = {
+  key: string
+  uid?: string
+  name: string
+  phone: string
+  email?: string
+  photoUrl?: string
+  authProvider?: "phone" | "google"
+  address: string
+  structuredAddress?: StructuredAddress
+  createdAt: string
+  updatedAt: string
+}
+
 type CommerceStoreFile = {
   sequence: number
   settings: PaymentAndChargeSettings
   orders: ServerOrderRecord[]
   transactions: PaymentTransactionRecord[]
   refunds: RefundRecord[]
+  customers: OnlineCustomerProfileRecord[]
   processedWebhookIds: string[]
 }
 
@@ -157,6 +179,7 @@ const INITIAL_STORE: CommerceStoreFile = {
   orders: [],
   transactions: [],
   refunds: [],
+  customers: [],
   processedWebhookIds: [],
 }
 
@@ -189,6 +212,7 @@ async function readStore(): Promise<CommerceStoreFile> {
       orders: Array.isArray(parsed.orders) ? parsed.orders : [],
       transactions: Array.isArray(parsed.transactions) ? parsed.transactions : [],
       refunds: Array.isArray(parsed.refunds) ? parsed.refunds : [],
+      customers: Array.isArray(parsed.customers) ? parsed.customers : [],
       processedWebhookIds: Array.isArray(parsed.processedWebhookIds)
         ? parsed.processedWebhookIds
         : [],
@@ -209,13 +233,27 @@ async function writeStore(store: CommerceStoreFile): Promise<void> {
 
 export async function getPaymentChargeSettings(): Promise<PaymentAndChargeSettings> {
   const store = await readStore()
-  return store.settings
+  const { settings, updatedFromRemote } = await pullSettingsFromExternalDbs(
+    store.settings
+  )
+  if (updatedFromRemote) {
+    await withStoreLock(async () => {
+      const latest = await readStore()
+      const latestTs = new Date(latest.settings.updatedAt || 0).getTime() || 0
+      const remoteTs = new Date(settings.updatedAt || 0).getTime() || 0
+      if (remoteTs > latestTs) {
+        latest.settings = settings
+        await writeStore(latest)
+      }
+    })
+  }
+  return settings
 }
 
 export async function updatePaymentChargeSettings(
   patch: Partial<PaymentAndChargeSettings>
 ): Promise<PaymentAndChargeSettings> {
-  return withStoreLock(async () => {
+  const updated = await withStoreLock(async () => {
     const store = await readStore()
     const current = store.settings
 
@@ -276,6 +314,9 @@ export async function updatePaymentChargeSettings(
     await writeStore(store)
     return next
   })
+
+  await syncSettingsToExternalDbs(updated)
+  return updated
 }
 
 export async function resolveServerItems(
@@ -442,7 +483,7 @@ export async function createPendingOrder({
     throw new Error("Online prepaid payment is currently disabled.")
   }
 
-  return withStoreLock(async () => {
+  const result = await withStoreLock(async () => {
     const store = await readStore()
     const nowIso = new Date().toISOString()
 
@@ -493,7 +534,7 @@ export async function createPendingOrder({
             orderId: existing.orderId,
             amountRupees: existing.advanceAmount,
             amountPaise: existing.advanceAmountPaise,
-            currency: "INR",
+            currency: "INR" as const,
             paymentMode: existing.paymentMode,
             signature: signCheckoutIntent({
               orderId: existing.orderId,
@@ -562,7 +603,7 @@ export async function createPendingOrder({
         orderId: order.orderId,
         amountRupees: order.advanceAmount,
         amountPaise: order.advanceAmountPaise,
-        currency: "INR",
+        currency: "INR" as const,
         paymentMode: order.paymentMode,
         signature: signCheckoutIntent({
           orderId: order.orderId,
@@ -573,6 +614,9 @@ export async function createPendingOrder({
       },
     }
   })
+
+  await syncOrderMutationToExternalDbs({ order: result.order })
+  return result
 }
 
 function locateOrderInStore(
@@ -593,8 +637,18 @@ function locateOrderInStore(
 export async function findOrderByAnyId(
   anyOrderId: string
 ): Promise<ServerOrderRecord | null> {
-  const store = await readStore()
-  return locateOrderInStore(store, anyOrderId) || null
+  const { orders } = await listOrders()
+  const clean = (anyOrderId || "").trim()
+  if (!clean) return null
+  return (
+    orders.find(
+      (o) =>
+        o.orderId === clean ||
+        o.paytmOrderId === clean ||
+        (Array.isArray(o.paytmAttemptOrderIds) &&
+          o.paytmAttemptOrderIds.includes(clean))
+    ) || null
+  )
 }
 
 export async function assignPaytmAttemptOrderId({
@@ -604,7 +658,7 @@ export async function assignPaytmAttemptOrderId({
   orderId: string
   signature: string
 }): Promise<{ order: ServerOrderRecord; paytmOrderId: string }> {
-  return withStoreLock(async () => {
+  const result = await withStoreLock(async () => {
     const store = await readStore()
     const order = locateOrderInStore(store, orderId)
     if (!order) {
@@ -641,6 +695,9 @@ export async function assignPaytmAttemptOrderId({
     await writeStore(store)
     return { order, paytmOrderId }
   })
+
+  await syncOrderMutationToExternalDbs({ order: result.order })
+  return result
 }
 
 export async function verifyAndProcessPayment({
@@ -673,7 +730,7 @@ export async function verifyAndProcessPayment({
   order: ServerOrderRecord
   transaction: PaymentTransactionRecord | null
 }> {
-  return withStoreLock(async () => {
+  const result = await withStoreLock(async () => {
     const store = await readStore()
     const order = locateOrderInStore(store, orderId)
     if (!order) {
@@ -701,7 +758,7 @@ export async function verifyAndProcessPayment({
       const validSig = verifyCheckoutIntent({
         orderId: order.orderId,
         amountPaise: order.advanceAmountPaise,
-        currency: "INR",
+        currency: "INR" as const,
         paymentMode: order.paymentMode,
         signature: signature || "",
       })
@@ -833,6 +890,12 @@ export async function verifyAndProcessPayment({
 
     return { order, transaction: txRecord }
   })
+
+  await syncOrderMutationToExternalDbs({
+    order: result.order,
+    transaction: result.transaction,
+  })
+  return result
 }
 
 export async function processSignedWebhook({
@@ -907,7 +970,7 @@ export async function collectCodRemaining({
   order: ServerOrderRecord
   transaction: PaymentTransactionRecord
 }> {
-  return withStoreLock(async () => {
+  const result = await withStoreLock(async () => {
     const store = await readStore()
     const order = store.orders.find((o) => o.orderId === orderId)
     if (!order) {
@@ -976,6 +1039,12 @@ export async function collectCodRemaining({
 
     return { order, transaction: txRecord }
   })
+
+  await syncOrderMutationToExternalDbs({
+    order: result.order,
+    transaction: result.transaction,
+  })
+  return result
 }
 
 export async function updateOrderDeliveryStatus({
@@ -985,7 +1054,7 @@ export async function updateOrderDeliveryStatus({
   orderId: string
   orderStatus: OrderStatus
 }): Promise<ServerOrderRecord> {
-  return withStoreLock(async () => {
+  const updated = await withStoreLock(async () => {
     const store = await readStore()
     const order = store.orders.find((o) => o.orderId === orderId)
     if (!order) {
@@ -1001,6 +1070,9 @@ export async function updateOrderDeliveryStatus({
     await writeStore(store)
     return order
   })
+
+  await syncOrderMutationToExternalDbs({ order: updated })
+  return updated
 }
 
 export async function cancelAndRefundOrder({
@@ -1010,7 +1082,7 @@ export async function cancelAndRefundOrder({
   orderId: string
   reason?: string
 }): Promise<{ order: ServerOrderRecord; refund: RefundRecord | null }> {
-  return withStoreLock(async () => {
+  const result = await withStoreLock(async () => {
     const store = await readStore()
     const order = store.orders.find((o) => o.orderId === orderId)
     if (!order) {
@@ -1072,6 +1144,12 @@ export async function cancelAndRefundOrder({
     await writeStore(store)
     return { order, refund }
   })
+
+  await syncOrderMutationToExternalDbs({
+    order: result.order,
+    refund: result.refund,
+  })
+  return result
 }
 
 export async function listOrders(filterIds?: string[]): Promise<{
@@ -1080,13 +1158,116 @@ export async function listOrders(filterIds?: string[]): Promise<{
   refunds: RefundRecord[]
 }> {
   const store = await readStore()
-  const orders =
-    filterIds && filterIds.length > 0
-      ? store.orders.filter((o) => filterIds.includes(o.orderId))
-      : store.orders
-  return {
-    orders,
+  const pulled = await pullOrdersFromExternalDbs({
+    orders: store.orders,
     transactions: store.transactions,
     refunds: store.refunds,
+  })
+
+  if (pulled.changed) {
+    await withStoreLock(async () => {
+      const latest = await readStore()
+      latest.orders = pulled.orders
+      latest.transactions = pulled.transactions
+      latest.refunds = pulled.refunds
+      await writeStore(latest)
+    })
   }
+
+  const orders =
+    filterIds && filterIds.length > 0
+      ? pulled.orders.filter((o) => filterIds.includes(o.orderId))
+      : pulled.orders
+  return {
+    orders,
+    transactions: pulled.transactions,
+    refunds: pulled.refunds,
+  }
+}
+
+function normalizePhone10(raw?: string): string {
+  const digits = String(raw || "").replace(/\D/g, "")
+  return digits.length >= 10 ? digits.slice(-10) : digits
+}
+
+function sanitizeDbKey(raw: string): string {
+  return String(raw || "customer")
+    .trim()
+    .toLowerCase()
+    .replace(/[.#$\[\]/]/g, "_")
+    .slice(0, 120)
+}
+
+export async function upsertCustomerProfile(input: {
+  uid?: string
+  name: string
+  phone?: string
+  email?: string
+  photoUrl?: string
+  authProvider?: "phone" | "google"
+  address?: string
+  structuredAddress?: StructuredAddress
+}): Promise<OnlineCustomerProfileRecord> {
+  const cleanName = String(input.name || "").trim() || "Kherwal Member"
+  const phone10 = normalizePhone10(input.phone)
+  const cleanPhone = phone10 || String(input.phone || "").trim()
+  const cleanEmail = String(input.email || "").trim().toLowerCase()
+  const cleanUid = String(input.uid || "").trim()
+  const cleanPhoto = String(input.photoUrl || "").trim()
+  const cleanAddress = String(input.address || "").trim()
+
+  const fallbackKey =
+    phone10 ||
+    (cleanEmail ? sanitizeDbKey(cleanEmail) : "") ||
+    (cleanUid ? sanitizeDbKey(cleanUid) : "") ||
+    sanitizeDbKey(cleanName)
+
+  const saved = await withStoreLock(async () => {
+    const store = await readStore()
+    const nowIso = new Date().toISOString()
+
+    const existingIdx = store.customers.findIndex((c) => {
+      if (cleanUid && c.uid && c.uid === cleanUid) return true
+      if (phone10 && normalizePhone10(c.phone) === phone10) return true
+      if (cleanEmail && c.email && c.email.toLowerCase() === cleanEmail) return true
+      return c.key === fallbackKey
+    })
+
+    const existing = existingIdx >= 0 ? store.customers[existingIdx] : null
+    const nextKey = phone10 || existing?.key || fallbackKey
+
+    const nextRecord: OnlineCustomerProfileRecord = {
+      key: nextKey,
+      uid: cleanUid || existing?.uid,
+      name:
+        cleanName === "Kherwal Guest" && existing?.name
+          ? existing.name
+          : cleanName,
+      phone: cleanPhone || existing?.phone || "",
+      email: cleanEmail || existing?.email,
+      photoUrl: cleanPhoto || existing?.photoUrl,
+      authProvider: input.authProvider || existing?.authProvider,
+      address: cleanAddress || existing?.address || "",
+      structuredAddress: input.structuredAddress || existing?.structuredAddress,
+      createdAt: existing?.createdAt || nowIso,
+      updatedAt: nowIso,
+    }
+
+    if (existingIdx >= 0) {
+      store.customers[existingIdx] = nextRecord
+    } else {
+      store.customers.unshift(nextRecord)
+    }
+
+    await writeStore(store)
+    return nextRecord
+  })
+
+  await syncCustomerProfileToExternalDbs(saved)
+  return saved
+}
+
+export async function listCustomerProfiles(): Promise<OnlineCustomerProfileRecord[]> {
+  const store = await readStore()
+  return store.customers
 }

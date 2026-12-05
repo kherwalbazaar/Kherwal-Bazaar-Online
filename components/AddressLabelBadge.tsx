@@ -5,7 +5,9 @@ import { Home, Building2, Briefcase, MapPin } from "lucide-react"
 export function getAddressLabelIcon(label: string) {
   const lower = label.toLowerCase()
   if (lower === "home") return Home
-  if (lower === "office") return Building2
+  if (lower === "office" || lower === "shop/office" || lower.includes("shop")) {
+    return Building2
+  }
   if (lower === "work") return Briefcase
   return MapPin
 }

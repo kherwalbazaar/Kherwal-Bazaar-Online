@@ -4,27 +4,47 @@ import { useState } from "react"
 import Link from "next/link"
 import {
   ChevronRight,
-  Wallet,
   PackageCheck,
-  Heart,
-  ShoppingBag,
-  User,
+  PackageSearch,
+  Ruler,
+  TicketPercent,
   Plus,
   Pencil,
   Trash2,
   Check,
+  LogIn,
+  ShieldCheck,
+  Bell,
+  Languages,
+  Landmark,
+  Phone,
+  Mail,
 } from "lucide-react"
 import { useApp } from "@/components/AppProvider"
+import ProfileAvatar from "@/components/ProfileAvatar"
 import AddressForm from "@/components/AddressForm"
-import AddressLabelBadge, { getAddressLabelIcon } from "@/components/AddressLabelBadge"
+import AddressLabelBadge, {
+  getAddressLabelIcon,
+} from "@/components/AddressLabelBadge"
+import WhatsAppIcon from "@/components/WhatsAppIcon"
+import ProfileAuthDialog from "@/components/profile/ProfileAuthDialog"
 import {
-  ADDRESS_LABELS,
+  CouponsOffersDialog,
+  InfoPolicyDialog,
+  LanguageDialog,
+  NotificationsDialog,
+  RefundPreferenceDialog,
+  SizesAndFitDialog,
+  TrackOrderDialog,
+  type InfoPolicyTopic,
+} from "@/components/profile/ProfileServiceDialogs"
+import {
   EMPTY_STRUCTURED_ADDRESS,
   validateStructuredAddress,
-  type AddressLabel,
   type SavedAddress,
   type StructuredAddress,
 } from "@/lib/address"
+import { LANGUAGE_OPTIONS, PROFILE_COPY } from "@/lib/profileTranslations"
 import {
   Dialog,
   DialogContent,
@@ -33,75 +53,141 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog"
 
+const ADDRESS_LABEL_CHOICES = ["Home", "Shop/Office", "Work", "Custom"] as const
+type AddressLabelChoice = (typeof ADDRESS_LABEL_CHOICES)[number]
+
+const DEFAULT_PREFILLED_STRUCTURED: StructuredAddress = {
+  ...EMPTY_STRUCTURED_ADDRESS,
+  countryId: "IN",
+  countryName: "India",
+  stateId: "IN-21",
+  stateName: "Odisha",
+  districtId: "IN-D-365",
+  districtName: "Mayurbhanj",
+}
+
+const WHATSAPP_SUPPORT_URL = `https://wa.me/919583252256?text=${encodeURIComponent(
+  "Hello KHERWAL BAZAAR Support, I need assistance with my order / account."
+)}`
+
 export default function ProfilePage() {
   const {
     profile,
+    authSession,
     updateProfile,
+    isAuthenticated,
+    requireProfileForAction,
+    signOutAccount,
+    clearGuestData,
+    garmentSizes,
+    refundPreference,
+    appLanguage,
+    notificationPrefs,
     savedAddresses,
     addSavedAddress,
     updateSavedAddress,
     deleteSavedAddress,
     setDefaultAddress,
-    clearCart,
+    orders,
   } = useApp()
 
+  const copy = PROFILE_COPY[appLanguage]
+  const activeLanguageLabel =
+    LANGUAGE_OPTIONS.find((l) => l.code === appLanguage)?.nativeLabel || "English"
+
+  const [authOpen, setAuthOpen] = useState(false)
   const [profileOpen, setProfileOpen] = useState(false)
   const [addressModalOpen, setAddressModalOpen] = useState(false)
   const [editingAddressId, setEditingAddressId] = useState<string | null>(null)
-  const [infoModal, setInfoModal] = useState<"about" | "terms" | null>(null)
+  const [trackOpen, setTrackOpen] = useState(false)
+  const [sizesOpen, setSizesOpen] = useState(false)
+  const [couponsOpen, setCouponsOpen] = useState(false)
+  const [refundOpen, setRefundOpen] = useState(false)
+  const [languageOpen, setLanguageOpen] = useState(false)
+  const [notificationsOpen, setNotificationsOpen] = useState(false)
+  const [infoModal, setInfoModal] = useState<InfoPolicyTopic>(null)
 
   // Account quick edit state
   const [accountName, setAccountName] = useState(profile.name)
   const [accountPhone, setAccountPhone] = useState(profile.phone)
+  const [accountEmail, setAccountEmail] = useState(profile.email || "")
 
   // Multi-address modal state
-  const [addrLabel, setAddrLabel] = useState<AddressLabel>("Home")
+  const [addrLabelChoice, setAddrLabelChoice] =
+    useState<AddressLabelChoice>("Home")
+  const [customLabel, setCustomLabel] = useState("")
   const [addrName, setAddrName] = useState("")
   const [addrPhone, setAddrPhone] = useState("")
   const [addrDefault, setAddrDefault] = useState(false)
   const [structuredInput, setStructuredInput] = useState<StructuredAddress>(
-    EMPTY_STRUCTURED_ADDRESS
+    DEFAULT_PREFILLED_STRUCTURED
   )
   const [availability, setAvailability] = useState({
-    hasStates: false,
-    hasDistricts: false,
-    hasBlocks: false,
+    hasStates: true,
+    hasDistricts: true,
+    hasBlocks: true,
   })
   const [formError, setFormError] = useState<string | null>(null)
 
   const openProfileEdit = () => {
     setAccountName(profile.name)
     setAccountPhone(profile.phone)
+    setAccountEmail(profile.email || "")
     setProfileOpen(true)
   }
 
   const saveAccount = (e: React.FormEvent) => {
     e.preventDefault()
     updateProfile({
-      name: accountName.trim() || "Kherwal Guest",
+      name: accountName.trim() || (isAuthenticated ? "Kherwal Member" : "Kherwal Guest"),
       phone: accountPhone.trim(),
+      email: accountEmail.trim() || undefined,
     })
     setProfileOpen(false)
   }
 
   const openAddAddress = () => {
+    if (!isAuthenticated) {
+      requireProfileForAction(
+        "Create your profile & save your default delivery address",
+        () => {}
+      )
+      return
+    }
     setEditingAddressId(null)
-    setAddrLabel(savedAddresses.length === 0 ? "Home" : "Office")
+    setAddrLabelChoice(savedAddresses.length === 0 ? "Home" : "Shop/Office")
+    setCustomLabel("")
     setAddrName(profile.name === "Kherwal Guest" ? "" : profile.name)
     setAddrPhone(profile.phone || "")
     setAddrDefault(savedAddresses.length === 0)
-    setStructuredInput({ ...EMPTY_STRUCTURED_ADDRESS })
+    setStructuredInput({
+      ...DEFAULT_PREFILLED_STRUCTURED,
+      ...(profile.structuredAddress?.countryId ? profile.structuredAddress : {}),
+      village: "",
+      fullAddress: "",
+      pinCode: "",
+    })
     setFormError(null)
     setAddressModalOpen(true)
   }
 
   const openEditAddress = (addr: SavedAddress) => {
     setEditingAddressId(addr.id)
-    setAddrLabel(
-      ADDRESS_LABELS.includes(addr.label as AddressLabel)
-        ? (addr.label as AddressLabel)
-        : "Other"
-    )
+    const normalized = addr.label.trim()
+    if (
+      normalized === "Home" ||
+      normalized === "Shop/Office" ||
+      normalized === "Work"
+    ) {
+      setAddrLabelChoice(normalized)
+      setCustomLabel("")
+    } else if (normalized.toLowerCase() === "office") {
+      setAddrLabelChoice("Shop/Office")
+      setCustomLabel("")
+    } else {
+      setAddrLabelChoice("Custom")
+      setCustomLabel(normalized)
+    }
     setAddrName(addr.recipientName)
     setAddrPhone(addr.phone)
     setAddrDefault(Boolean(addr.isDefault))
@@ -117,6 +203,13 @@ export default function ProfilePage() {
     e.preventDefault()
     setFormError(null)
 
+    const resolvedLabel =
+      addrLabelChoice === "Custom" ? customLabel.trim() : addrLabelChoice
+
+    if (!resolvedLabel) {
+      setFormError("Please enter a custom address label (e.g. Village Home).")
+      return
+    }
     if (!addrName.trim()) {
       setFormError("Please enter recipient full name.")
       return
@@ -139,7 +232,7 @@ export default function ProfilePage() {
 
     if (editingAddressId) {
       updateSavedAddress(editingAddressId, {
-        label: addrLabel,
+        label: resolvedLabel,
         recipientName: addrName.trim(),
         phone: addrPhone.trim(),
         structuredAddress: cleanStruct,
@@ -147,7 +240,7 @@ export default function ProfilePage() {
       })
     } else {
       addSavedAddress({
-        label: addrLabel,
+        label: resolvedLabel,
         recipientName: addrName.trim(),
         phone: addrPhone.trim(),
         structuredAddress: cleanStruct,
@@ -157,42 +250,128 @@ export default function ProfilePage() {
     setAddressModalOpen(false)
   }
 
-  const handleReset = () => {
-    updateProfile({
-      name: "Kherwal Guest",
-      phone: "",
-      address: "Bahanada, Khunta, Mayurbhanj",
-      structuredAddress: undefined,
-      isMember: true,
-    })
-    clearCart()
+  const handlePrimaryBottomAction = async () => {
+    if (isAuthenticated) {
+      await signOutAccount()
+    } else {
+      clearGuestData()
+    }
   }
+
+  const sizeSummary = [
+    garmentSizes.topShirt && `Top ${garmentSizes.topShirt}`,
+    garmentSizes.bottomTrouser && `Bottom ${garmentSizes.bottomTrouser}`,
+    garmentSizes.footwear,
+  ]
+    .filter(Boolean)
+    .join(" · ")
+
+  const refundSummary =
+    refundPreference.method === "UPI"
+      ? refundPreference.upiId || "Not set"
+      : refundPreference.accountNumber
+        ? `A/C ••${refundPreference.accountNumber.slice(-4)}`
+        : "Not set"
+
+  const notificationSummary =
+    notificationPrefs.orderUpdates && notificationPrefs.offersAndPromos
+      ? "All enabled"
+      : notificationPrefs.orderUpdates
+        ? "Orders only"
+        : notificationPrefs.offersAndPromos
+          ? "Offers only"
+          : "Muted"
 
   return (
     <div className="max-w-md mx-auto min-h-screen brand-header-bg shadow-xl flex flex-col">
-      {/* User Avatar */}
-      <div className="px-4 pb-4 space-y-3">
-        <div className="flex items-center gap-3.5">
-          <div className="w-16 h-16 rounded-full bg-white p-1 shadow-md flex items-center justify-center shrink-0">
-            <div className="w-full h-full rounded-full bg-[#F3F6F9] flex items-center justify-center text-[#173B65]">
-              <User className="w-8 h-8" />
+      {/* Dark Navy Header & Account / Guest Status */}
+      <div className="px-4 pt-5 pb-5 space-y-3.5">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div className="w-16 h-16 rounded-full bg-white p-1 shadow-md flex items-center justify-center shrink-0">
+              <div className="w-full h-full rounded-full bg-[#F3F6F9] overflow-hidden flex items-center justify-center text-[#173B65]">
+                <ProfileAvatar
+                  photoUrl={profile.photoUrl || authSession?.photoUrl}
+                  name={profile.name}
+                  isAuthenticated={isAuthenticated}
+                  className="w-full h-full"
+                  iconClassName="w-8 h-8"
+                />
+              </div>
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <h1 className="text-white font-bold text-lg leading-tight truncate">
+                  {isAuthenticated ? profile.name : "Kherwal Guest"}
+                </h1>
+                {isAuthenticated && (
+                  <span
+                    title="Signed in"
+                    className="inline-flex items-center gap-0.5 rounded-full bg-[#087F5B] px-2 py-0.5 text-[10px] font-bold text-white shrink-0"
+                  >
+                    <ShieldCheck className="w-3 h-3" />
+                    Synced
+                  </span>
+                )}
+              </div>
+
+              {isAuthenticated ? (
+                <div className="mt-1 space-y-0.5 text-xs text-white/80">
+                  {profile.phone && (
+                    <p className="flex items-center gap-1.5 truncate">
+                      <Phone className="w-3 h-3 shrink-0" />
+                      <span>{profile.phone}</span>
+                    </p>
+                  )}
+                  {profile.email && (
+                    <p className="flex items-center gap-1.5 truncate">
+                      <Mail className="w-3 h-3 shrink-0" />
+                      <span className="truncate">{profile.email}</span>
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <p className="text-xs text-white/80 mt-0.5 leading-snug">
+                  {copy.guestSubtitle}
+                </p>
+              )}
             </div>
           </div>
-          <div className="min-w-0">
-            <h1 className="text-white font-bold text-lg leading-tight truncate">
-              {profile.name}
-            </h1>
-          </div>
+
+          {isAuthenticated && (
+            <button
+              type="button"
+              onClick={openProfileEdit}
+              aria-label="Edit account name and phone"
+              className="shrink-0 w-9 h-9 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center transition"
+            >
+              <Pencil className="w-4 h-4" />
+            </button>
+          )}
         </div>
+
+        {!isAuthenticated && (
+          <button
+            type="button"
+            onClick={() => setAuthOpen(true)}
+            className="w-full bg-white hover:bg-[#F3F6F9] text-[#173B65] font-bold text-xs py-2.5 px-4 rounded-xl shadow-sm flex items-center justify-center gap-2 transition"
+          >
+            <LogIn className="w-4 h-4" />
+            <span>{copy.loginCta}</span>
+          </button>
+        )}
       </div>
 
-      {/* White Rounded Content Sheet */}
-      <div className="flex-1 bg-white rounded-t-[28px] px-5 pt-5 pb-28 shadow-[0_-4px_24px_rgba(23,59,101,0.08)] space-y-5">
+      {/* Crisp White Rounded Content Sheet */}
+      <div className="flex-1 bg-white rounded-t-[28px] px-5 pt-5 pb-28 shadow-[0_-4px_24px_rgba(23,59,101,0.08)] space-y-6">
         {/* Saved Delivery Addresses Section */}
-        <div className="space-y-2.5">
+        <section aria-labelledby="saved-addresses-heading" className="space-y-2.5">
           <div className="flex items-center justify-between">
-            <h2 className="text-sm font-bold text-[#252B35]">
-              Saved Addresses ({savedAddresses.length})
+            <h2
+              id="saved-addresses-heading"
+              className="text-sm font-bold text-[#252B35]"
+            >
+              {copy.savedAddresses} ({savedAddresses.length})
             </h2>
             <button
               type="button"
@@ -200,14 +379,15 @@ export default function ProfilePage() {
               className="inline-flex items-center gap-1 text-xs font-semibold text-[#173B65] hover:underline"
             >
               <Plus className="w-3.5 h-3.5" />
-              Add Address
+              {copy.addAddress}
             </button>
           </div>
 
           {savedAddresses.length === 0 ? (
-            <div className="rounded-2xl bg-[#F3F6F9] border border-dashed border-[#E5E7EB] p-4 text-center space-y-2">
-              <p className="text-xs text-[#6B7280]">
-                Save multiple delivery addresses like Home, Office, or Work for 1-tap checkout.
+            <div className="rounded-2xl bg-[#F3F6F9] border border-dashed border-[#E5E7EB] p-4 text-center space-y-2.5">
+              <p className="text-xs text-[#6B7280] leading-relaxed">
+                Save Home, Shop/Office, or custom Odisha / Mayurbhanj delivery
+                addresses for fast 1-tap checkout.
               </p>
               <button
                 type="button"
@@ -219,7 +399,7 @@ export default function ProfilePage() {
               </button>
             </div>
           ) : (
-            <div className="space-y-2">
+            <div className="space-y-2.5">
               {savedAddresses.map((addr) => (
                 <div
                   key={addr.id}
@@ -283,99 +463,227 @@ export default function ProfilePage() {
                   </div>
                 </div>
               ))}
+
+              <button
+                type="button"
+                onClick={openAddAddress}
+                className="w-full py-2.5 rounded-xl border border-dashed border-[#173B65]/35 bg-[#F3F6F9] hover:bg-[#EEF3F8] text-[#173B65] text-xs font-semibold flex items-center justify-center gap-1.5 transition"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Add Delivery Address
+              </button>
             </div>
           )}
-        </div>
+        </section>
 
-        {/* Quick Services */}
-        <div>
-          <h2 className="text-sm font-bold text-[#252B35]">My Services</h2>
+        {/* My Services (No bottom-nav duplicates) */}
+        <section aria-labelledby="my-services-heading">
+          <h2
+            id="my-services-heading"
+            className="text-sm font-bold text-[#252B35]"
+          >
+            {copy.myServices}
+          </h2>
           <div className="grid grid-cols-4 gap-2 mt-3 text-center">
             <Link
-              href="/cart"
-              className="flex flex-col items-center gap-1.5 py-1 group"
-            >
-              <Wallet className="w-6 h-6 text-[#6B7280] group-hover:text-[#173B65] stroke-[1.6] transition" />
-              <span className="text-[11px] text-[#252B35] font-medium">My Cart</span>
-            </Link>
-
-            <Link
               href="/orders"
-              className="flex flex-col items-center gap-1.5 py-1 group"
+              className="flex flex-col items-center gap-1.5 py-2 px-1 rounded-2xl hover:bg-[#F3F6F9] group transition"
             >
-              <PackageCheck className="w-6 h-6 text-[#6B7280] group-hover:text-[#173B65] stroke-[1.6] transition" />
-              <span className="text-[11px] text-[#252B35] font-medium">My Orders</span>
+              <div className="relative w-10 h-10 rounded-xl bg-[#F3F6F9] group-hover:bg-white border border-[#E5E7EB] flex items-center justify-center text-[#173B65]">
+                <PackageCheck className="w-5 h-5 stroke-[1.8]" />
+                {orders.length > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-[16px] h-[16px] px-1 rounded-full bg-[#087F5B] text-white text-[9px] font-bold flex items-center justify-center">
+                    {orders.length}
+                  </span>
+                )}
+              </div>
+              <span className="text-[11px] text-[#252B35] font-medium leading-tight">
+                {copy.myOrders}
+              </span>
             </Link>
 
-            <Link
-              href="/wishlist"
-              className="flex flex-col items-center gap-1.5 py-1 group"
+            <button
+              type="button"
+              onClick={() => setTrackOpen(true)}
+              className="flex flex-col items-center gap-1.5 py-2 px-1 rounded-2xl hover:bg-[#F3F6F9] group transition"
             >
-              <Heart className="w-6 h-6 text-[#6B7280] group-hover:text-[#173B65] stroke-[1.6] transition" />
-              <span className="text-[11px] text-[#252B35] font-medium">Wishlist</span>
-            </Link>
+              <div className="w-10 h-10 rounded-xl bg-[#F3F6F9] group-hover:bg-white border border-[#E5E7EB] flex items-center justify-center text-[#173B65]">
+                <PackageSearch className="w-5 h-5 stroke-[1.8]" />
+              </div>
+              <span className="text-[11px] text-[#252B35] font-medium leading-tight">
+                {copy.trackOrder}
+              </span>
+            </button>
 
-            <Link
-              href="/bazaar"
-              className="flex flex-col items-center gap-1.5 py-1 group"
+            <button
+              type="button"
+              onClick={() => setSizesOpen(true)}
+              className="flex flex-col items-center gap-1.5 py-2 px-1 rounded-2xl hover:bg-[#F3F6F9] group transition"
             >
-              <ShoppingBag className="w-6 h-6 text-[#6B7280] group-hover:text-[#173B65] stroke-[1.6] transition" />
-              <span className="text-[11px] text-[#252B35] font-medium">Shop All</span>
-            </Link>
+              <div className="w-10 h-10 rounded-xl bg-[#F3F6F9] group-hover:bg-white border border-[#E5E7EB] flex items-center justify-center text-[#173B65]">
+                <Ruler className="w-5 h-5 stroke-[1.8]" />
+              </div>
+              <span className="text-[11px] text-[#252B35] font-medium leading-tight">
+                {copy.mySizes}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setCouponsOpen(true)}
+              className="flex flex-col items-center gap-1.5 py-2 px-1 rounded-2xl hover:bg-[#F3F6F9] group transition"
+            >
+              <div className="w-10 h-10 rounded-xl bg-[#F3F6F9] group-hover:bg-white border border-[#E5E7EB] flex items-center justify-center text-[#173B65]">
+                <TicketPercent className="w-5 h-5 stroke-[1.8]" />
+              </div>
+              <span className="text-[11px] text-[#252B35] font-medium leading-tight">
+                {copy.couponsOffers}
+              </span>
+            </button>
           </div>
-        </div>
+          {sizeSummary && (
+            <p className="mt-2 text-[11px] text-[#6B7280] bg-[#F3F6F9] rounded-xl px-3 py-1.5">
+              Saved fit: <span className="font-semibold text-[#252B35]">{sizeSummary}</span>
+            </p>
+          )}
+        </section>
 
         {/* Settings List */}
-        <div>
-          <h2 className="text-sm font-bold text-[#252B35] mb-1">Settings</h2>
+        <section aria-labelledby="settings-heading">
+          <h2 id="settings-heading" className="text-sm font-bold text-[#252B35] mb-1">
+            {copy.settings}
+          </h2>
           <div className="divide-y divide-[#E5E7EB]">
             <button
               type="button"
               onClick={openProfileEdit}
-              className="w-full py-3 flex items-center justify-between text-xs font-medium text-[#252B35] hover:text-[#173B65] transition"
+              className="w-full py-3 flex items-center justify-between gap-2 text-xs font-medium text-[#252B35] hover:text-[#173B65] transition"
             >
-              <span>Edit Account Name &amp; Phone</span>
-              <ChevronRight className="w-4 h-4 text-[#6B7280]" />
+              <span className="flex items-center gap-2.5">
+                <ProfileAvatar
+                  photoUrl={profile.photoUrl || authSession?.photoUrl}
+                  name={profile.name}
+                  isAuthenticated={isAuthenticated}
+                  className="w-4 h-4"
+                  iconClassName="w-4 h-4 text-[#6B7280]"
+                />
+                <span>{copy.editAccount}</span>
+              </span>
+              <span className="flex items-center gap-1.5 text-[11px] text-[#6B7280]">
+                <span className="max-w-[110px] truncate">
+                  {profile.phone || profile.name}
+                </span>
+                <ChevronRight className="w-4 h-4" />
+              </span>
             </button>
 
-            <Link
-              href="/category"
-              className="w-full py-3 flex items-center justify-between text-xs font-medium text-[#252B35] hover:text-[#173B65] transition"
+            <button
+              type="button"
+              onClick={() => setRefundOpen(true)}
+              className="w-full py-3 flex items-center justify-between gap-2 text-xs font-medium text-[#252B35] hover:text-[#173B65] transition"
             >
-              <span>Browse All Categories</span>
-              <ChevronRight className="w-4 h-4 text-[#6B7280]" />
-            </Link>
-          </div>
-        </div>
+              <span className="flex items-center gap-2.5">
+                <Landmark className="w-4 h-4 text-[#6B7280]" />
+                <span>{copy.refundDetails}</span>
+              </span>
+              <span className="flex items-center gap-1.5 text-[11px] text-[#6B7280]">
+                <span className="max-w-[110px] truncate">{refundSummary}</span>
+                <ChevronRight className="w-4 h-4" />
+              </span>
+            </button>
 
-        {/* Others List */}
-        <div>
-          <h2 className="text-sm font-bold text-[#252B35] mb-1">Others</h2>
+            <button
+              type="button"
+              onClick={() => setLanguageOpen(true)}
+              className="w-full py-3 flex items-center justify-between gap-2 text-xs font-medium text-[#252B35] hover:text-[#173B65] transition"
+            >
+              <span className="flex items-center gap-2.5">
+                <Languages className="w-4 h-4 text-[#6B7280]" />
+                <span>{copy.appLanguage}</span>
+              </span>
+              <span className="flex items-center gap-1.5 text-[11px] text-[#6B7280]">
+                <span>{activeLanguageLabel}</span>
+                <ChevronRight className="w-4 h-4" />
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setNotificationsOpen(true)}
+              className="w-full py-3 flex items-center justify-between gap-2 text-xs font-medium text-[#252B35] hover:text-[#173B65] transition"
+            >
+              <span className="flex items-center gap-2.5">
+                <Bell className="w-4 h-4 text-[#6B7280]" />
+                <span>{copy.notifications}</span>
+              </span>
+              <span className="flex items-center gap-1.5 text-[11px] text-[#6B7280]">
+                <span>{notificationSummary}</span>
+                <ChevronRight className="w-4 h-4" />
+              </span>
+            </button>
+          </div>
+        </section>
+
+        {/* Others & Support List */}
+        <section aria-labelledby="others-heading">
+          <h2 id="others-heading" className="text-sm font-bold text-[#252B35] mb-1">
+            {copy.others}
+          </h2>
           <div className="divide-y divide-[#E5E7EB]">
             <Link
               href="/new-arrivals"
               className="w-full py-3 flex items-center justify-between text-xs font-medium text-[#252B35] hover:text-[#173B65] transition"
             >
-              <span>New Arrivals</span>
+              <span>{copy.newArrivals}</span>
               <ChevronRight className="w-4 h-4 text-[#6B7280]" />
             </Link>
 
             <a
-              href="https://wa.me/919583252256?text=Hello%20KHERWAL%20BAZAAR"
+              href={WHATSAPP_SUPPORT_URL}
               target="_blank"
               rel="noopener noreferrer"
-              className="w-full py-3 flex items-center justify-between text-xs font-medium text-[#252B35] hover:text-[#173B65] transition"
+              className="w-full py-3 flex items-center justify-between text-xs font-medium text-[#252B35] hover:text-[#087F5B] transition"
             >
-              <span>Contact Us</span>
+              <span className="flex items-center gap-2">
+                <WhatsAppIcon className="w-4 h-4 text-[#087F5B]" />
+                <span>{copy.whatsappSupport}</span>
+              </span>
               <ChevronRight className="w-4 h-4 text-[#6B7280]" />
             </a>
+
+            <button
+              type="button"
+              onClick={() => setInfoModal("contact")}
+              className="w-full py-3 flex items-center justify-between text-xs font-medium text-[#252B35] hover:text-[#173B65] transition"
+            >
+              <span>{copy.contactUs}</span>
+              <ChevronRight className="w-4 h-4 text-[#6B7280]" />
+            </button>
 
             <button
               type="button"
               onClick={() => setInfoModal("about")}
               className="w-full py-3 flex items-center justify-between text-xs font-medium text-[#252B35] hover:text-[#173B65] transition"
             >
-              <span>Information</span>
+              <span>{copy.information}</span>
+              <ChevronRight className="w-4 h-4 text-[#6B7280]" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setInfoModal("refund")}
+              className="w-full py-3 flex items-center justify-between text-xs font-medium text-[#252B35] hover:text-[#173B65] transition"
+            >
+              <span>{copy.returnPolicy}</span>
+              <ChevronRight className="w-4 h-4 text-[#6B7280]" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setInfoModal("privacy")}
+              className="w-full py-3 flex items-center justify-between text-xs font-medium text-[#252B35] hover:text-[#173B65] transition"
+            >
+              <span>{copy.privacyPolicy}</span>
               <ChevronRight className="w-4 h-4 text-[#6B7280]" />
             </button>
 
@@ -384,31 +692,36 @@ export default function ProfilePage() {
               onClick={() => setInfoModal("terms")}
               className="w-full py-3 flex items-center justify-between text-xs font-medium text-[#252B35] hover:text-[#173B65] transition"
             >
-              <span>Terms &amp; Conditions</span>
+              <span>{copy.termsConditions}</span>
               <ChevronRight className="w-4 h-4 text-[#6B7280]" />
             </button>
           </div>
-        </div>
+        </section>
 
-        {/* Destructive Sign Out / Reset Action */}
+        {/* Destructive Sign Out / Clear Guest Data Action */}
         <div className="pt-1">
           <button
             type="button"
-            onClick={handleReset}
+            onClick={handlePrimaryBottomAction}
             className="w-full bg-red-600 hover:bg-red-700 text-white font-semibold text-sm py-3 rounded-full shadow-sm transition active:scale-[0.99]"
           >
-            Sign Out / Reset
+            {isAuthenticated ? copy.signOut : copy.clearGuestData}
           </button>
         </div>
       </div>
+
+      {/* Login / Sign Up Dialog */}
+      <ProfileAuthDialog open={authOpen} onOpenChange={setAuthOpen} />
 
       {/* Edit Account Dialog */}
       <Dialog open={profileOpen} onOpenChange={setProfileOpen}>
         <DialogContent className="max-w-sm rounded-3xl">
           <DialogHeader>
-            <DialogTitle className="text-[#173B65]">Edit Account</DialogTitle>
+            <DialogTitle className="text-[#173B65]">
+              Edit Account Name &amp; Phone
+            </DialogTitle>
             <DialogDescription>
-              Update your default display name and mobile number.
+              Update your display name, mobile number, and email.
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={saveAccount} className="space-y-3">
@@ -444,6 +757,24 @@ export default function ProfilePage() {
                 placeholder="10-digit mobile number"
               />
             </div>
+            {isAuthenticated && (
+              <div>
+                <label
+                  htmlFor="account-email"
+                  className="block text-[11px] font-semibold text-[#252B35] mb-1"
+                >
+                  Email (optional)
+                </label>
+                <input
+                  id="account-email"
+                  type="email"
+                  value={accountEmail}
+                  onChange={(e) => setAccountEmail(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#E5E7EB] bg-[#F3F6F9] text-xs text-[#252B35] focus:bg-white focus:border-[#173B65] outline-none"
+                  placeholder="you@example.com"
+                />
+              </div>
+            )}
             <button
               type="submit"
               className="w-full bg-[#173B65] hover:bg-[#122E50] text-white font-semibold py-2.5 rounded-xl text-sm transition"
@@ -462,7 +793,8 @@ export default function ProfilePage() {
               {editingAddressId ? "Edit Saved Address" : "Add Delivery Address"}
             </DialogTitle>
             <DialogDescription>
-              Save Home, Office, Work or Other addresses for quick online checkout.
+              Save Home, Shop/Office, Work, or custom delivery addresses for
+              quick checkout.
             </DialogDescription>
           </DialogHeader>
 
@@ -472,26 +804,39 @@ export default function ProfilePage() {
                 Address Label <span className="text-red-500">*</span>
               </span>
               <div className="grid grid-cols-4 gap-1.5">
-                {ADDRESS_LABELS.map((tag) => {
-                  const Icon = getAddressLabelIcon(tag)
-                  const active = addrLabel === tag
+                {ADDRESS_LABEL_CHOICES.map((tag) => {
+                  const Icon = getAddressLabelIcon(
+                    tag === "Custom" ? "Other" : tag
+                  )
+                  const active = addrLabelChoice === tag
                   return (
                     <button
                       key={tag}
                       type="button"
-                      onClick={() => setAddrLabel(tag)}
+                      onClick={() => setAddrLabelChoice(tag)}
                       className={`py-2 px-1 rounded-xl border text-[11px] font-semibold flex items-center justify-center gap-1 transition ${
                         active
                           ? "bg-[#173B65] text-white border-[#173B65] shadow-xs"
                           : "bg-[#F3F6F9] text-[#252B35] border-[#E5E7EB] hover:border-[#173B65]"
                       }`}
                     >
-                      <Icon className="w-3.5 h-3.5" />
-                      <span>{tag}</span>
+                      <Icon className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">{tag}</span>
                     </button>
                   )
                 })}
               </div>
+
+              {addrLabelChoice === "Custom" && (
+                <input
+                  type="text"
+                  value={customLabel}
+                  onChange={(e) => setCustomLabel(e.target.value)}
+                  placeholder="Enter custom label (e.g. Hostel, Village Home)"
+                  aria-label="Custom address label"
+                  className="mt-2 w-full px-3 py-2 rounded-xl border border-[#E5E7EB] bg-[#F3F6F9] text-xs text-[#252B35] focus:bg-white focus:border-[#173B65] outline-none"
+                />
+              )}
             </div>
 
             <div>
@@ -547,37 +892,20 @@ export default function ProfilePage() {
         </DialogContent>
       </Dialog>
 
-      {/* Info / Terms Dialog */}
-      <Dialog open={!!infoModal} onOpenChange={(o) => !o && setInfoModal(null)}>
-        <DialogContent className="max-w-sm rounded-3xl">
-          <DialogHeader>
-            <DialogTitle className="text-[#173B65]">
-              {infoModal === "about" ? "About Kherwal Bazaar" : "Terms & Conditions"}
-            </DialogTitle>
-          </DialogHeader>
-          <div className="text-xs text-gray-600 leading-relaxed space-y-2">
-            {infoModal === "about" ? (
-              <>
-                <p>
-                  <strong>KHERWAL BAZAAR</strong> is an online garments &amp; fashion shopping store based in Bahanada, Khunta, Mayurbhanj, Odisha.
-                </p>
-                <p>
-                  We offer curated traditional handloom wear, casual T-shirts, ethnic blouses, bags, and modern apparel with convenient online ordering.
-                </p>
-              </>
-            ) : (
-              <>
-                <p>
-                  Orders can be placed via Online Payment (Free Delivery) or Cash on Delivery (20% COD handling, platform &amp; GST charges payable upfront) at Kherwal Bazaar, Bahanada, Khunta, Mayurbhanj.
-                </p>
-                <p>
-                  Product availability and delivery timelines depend on location and stock status.
-                </p>
-              </>
-            )}
-          </div>
-        </DialogContent>
-      </Dialog>
+      {/* Services & Settings Dialogs */}
+      <TrackOrderDialog open={trackOpen} onOpenChange={setTrackOpen} />
+      <SizesAndFitDialog open={sizesOpen} onOpenChange={setSizesOpen} />
+      <CouponsOffersDialog open={couponsOpen} onOpenChange={setCouponsOpen} />
+      <RefundPreferenceDialog open={refundOpen} onOpenChange={setRefundOpen} />
+      <LanguageDialog open={languageOpen} onOpenChange={setLanguageOpen} />
+      <NotificationsDialog
+        open={notificationsOpen}
+        onOpenChange={setNotificationsOpen}
+      />
+      <InfoPolicyDialog
+        topic={infoModal}
+        onClose={() => setInfoModal(null)}
+      />
     </div>
   )
 }

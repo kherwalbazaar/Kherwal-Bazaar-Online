@@ -1,3 +1,5 @@
+import { pullExternalProducts } from "./catalogExternalSync";
+
 export type Product = {
     slug: string;
     name: string;
@@ -68,13 +70,22 @@ async function fetchProductsFromSheet(): Promise<Product[]> {
             };
         });
 
-        const uniqueProducts = Array.from(new Map(products.map(item => [item.slug, item])).values());
+        const uniqueMap = new Map(products.map(item => [item.slug, item]));
+        const externalProducts = await pullExternalProducts();
+        for (const ext of externalProducts) {
+            if (ext.slug && !uniqueMap.has(ext.slug)) {
+                uniqueMap.set(ext.slug, ext);
+            }
+        }
+        const uniqueProducts = Array.from(uniqueMap.values());
         cachedProducts = uniqueProducts;
         cachedAt = Date.now();
         return uniqueProducts;
     } catch (error) {
         console.error("Failed to fetch products:", error);
-        return cachedProducts ?? [];
+        if (cachedProducts) return cachedProducts;
+        const externalProducts = await pullExternalProducts().catch(() => []);
+        return externalProducts;
     }
 }
 
