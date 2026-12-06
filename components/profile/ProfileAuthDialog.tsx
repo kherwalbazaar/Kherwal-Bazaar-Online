@@ -20,6 +20,7 @@ import {
   isSupabaseConfigured,
   signInWithSupabaseGoogle,
 } from "@/lib/supabaseClient"
+import { persistCustomerProfile } from "@/lib/supabaseService"
 import { useApp } from "@/components/AppProvider"
 
 interface ProfileAuthDialogProps {
@@ -31,7 +32,39 @@ export default function ProfileAuthDialog({
   open,
   onOpenChange,
 }: ProfileAuthDialogProps) {
-  const { profile, signInAccount } = useApp()
+  const {
+    profile,
+    signInAccount,
+    savedAddresses,
+    garmentSizes,
+    refundPreference,
+    appLanguage,
+    notificationPrefs,
+  } = useApp()
+
+  const persistProfileToSupabase = (input: {
+    provider: "phone" | "google"
+    uid?: string
+    name: string
+    phone: string
+    email?: string
+    photoUrl?: string
+  }) =>
+    persistCustomerProfile({
+      uid: input.uid,
+      name: input.name,
+      phone: input.phone,
+      email: input.email,
+      photoUrl: input.photoUrl,
+      authProvider: input.provider,
+      address: profile.address,
+      structuredAddress: profile.structuredAddress,
+      savedAddresses,
+      garmentSizes,
+      refundPreference,
+      appLanguage,
+      notificationPrefs,
+    })
   const firebaseReady = isFirebaseAuthConfigured()
 
   const [mode, setMode] = useState<"phone" | "google">("phone")
@@ -69,13 +102,15 @@ export default function ProfileAuthDialog({
             return
           }
           const cred = await confirmation.confirm(otp.trim())
-          signInAccount({
-            provider: "phone",
+          const nextAccount = {
+            provider: "phone" as const,
             uid: cred.user.uid,
             name: name.trim() || cred.user.displayName || "Kherwal Member",
             phone: digits.slice(-10),
             email: email.trim() || cred.user.email || undefined,
-          })
+          }
+          signInAccount(nextAccount)
+          await persistProfileToSupabase(nextAccount)
           setConfirmation(null)
           setOtp("")
           onOpenChange(false)
@@ -93,13 +128,24 @@ export default function ProfileAuthDialog({
       return
     }
 
-    signInAccount({
-      provider: "phone",
-      name: name.trim(),
-      phone: digits.slice(-10),
-      email: email.trim() || undefined,
-    })
-    onOpenChange(false)
+    setBusy(true)
+    try {
+      const nextAccount = {
+        provider: "phone" as const,
+        name: name.trim(),
+        phone: digits.slice(-10),
+        email: email.trim() || undefined,
+      }
+      signInAccount(nextAccount)
+      const saved = await persistProfileToSupabase(nextAccount)
+      if (!saved.ok) {
+        setError(saved.error || "Could not save profile to Supabase.")
+        return
+      }
+      onOpenChange(false)
+    } finally {
+      setBusy(false)
+    }
   }
 
   const handleGoogleSignIn = async () => {
@@ -123,14 +169,16 @@ export default function ProfileAuthDialog({
       }
 
       const user = await signInWithGoogleAuth()
-      signInAccount({
-        provider: "google",
+      const nextAccount = {
+        provider: "google" as const,
         uid: user.uid,
         name: user.displayName || name.trim() || "Kherwal Member",
         phone: user.phoneNumber || phone.replace(/\D/g, "").slice(-10),
         email: user.email || undefined,
         photoUrl: getFirebaseUserPhotoUrl(user),
-      })
+      }
+      signInAccount(nextAccount)
+      await persistProfileToSupabase(nextAccount)
       onOpenChange(false)
     } catch (err: any) {
       setError(err?.message || "Could not sign in with Google.")

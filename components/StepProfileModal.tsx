@@ -12,7 +12,8 @@ import {
   X,
 } from "lucide-react"
 import { useApp } from "./AppProvider"
-import { supabase } from "@/lib/supabaseClient"
+import { supabase, signInWithSupabaseGoogle } from "@/lib/supabaseClient"
+import { persistCustomerProfile } from "@/lib/supabaseService"
 import type { StructuredAddress } from "@/lib/address"
 
 const STEP_LABELS = ["Account", "Address", "Preferences"] as const
@@ -47,6 +48,10 @@ export default function StepProfileModal() {
   const {
     profile,
     garmentSizes,
+    savedAddresses,
+    refundPreference,
+    appLanguage,
+    notificationPrefs,
     profileGateOpen,
     profileGateReason,
     closeProfileGate,
@@ -54,11 +59,13 @@ export default function StepProfileModal() {
     signInAccount,
     addSavedAddress,
     updateGarmentSizes,
+    syncProfileNow,
   } = useApp()
 
   const [step, setStep] = useState<1 | 2 | 3>(1)
   const [error, setError] = useState<string | null>(null)
   const [googleBusy, setGoogleBusy] = useState(false)
+  const [saving, setSaving] = useState(false)
 
   // Step 1: Identity
   const [fullName, setFullName] = useState("")
@@ -147,15 +154,11 @@ export default function StepProfileModal() {
     }
     setGoogleBusy(true)
     try {
-      const redirectTo =
-        typeof window !== "undefined" ? window.location.href : undefined
-      const { error: oauthError } = await supabase.auth.signInWithOAuth({
-        provider: "google",
-        options: redirectTo ? { redirectTo } : undefined,
-      })
-      if (oauthError) {
-        throw oauthError
-      }
+      const currentPath =
+        typeof window !== "undefined"
+          ? `${window.location.pathname}${window.location.search}`
+          : "/"
+      await signInWithSupabaseGoogle(currentPath || "/")
     } catch (err: unknown) {
       setError(
         err instanceof Error
@@ -216,97 +219,122 @@ export default function StepProfileModal() {
     addressTag === "Other" ? customTag.trim() || "Other" : addressTag
 
   const handleFinish = async () => {
-    const cleanPhone = mobile.replace(/\D/g, "").slice(-10)
-    const cleanName = fullName.trim()
-    const cleanEmail = email.trim() || undefined
-    const cleanDistrict = district.trim()
-    const cleanState = stateName.trim()
-    const cleanBlock = cityBlock.trim()
-    const cleanVillage = streetVillage.trim()
-    const cleanLandmark = landmark.trim()
-    const cleanPin = pinCode.trim()
+    if (saving) return
+    setError(null)
+    setSaving(true)
 
-    const structuredAddress: StructuredAddress = {
-      countryId: "IN",
-      countryName: "India",
-      stateId:
-        cleanState.toLowerCase() === "odisha"
-          ? "IN-21"
-          : cleanState.toLowerCase().replace(/\s+/g, "-"),
-      stateName: cleanState,
-      districtId:
-        cleanDistrict.toLowerCase() === "mayurbhanj"
-          ? "IN-D-365"
-          : cleanDistrict.toLowerCase().replace(/\s+/g, "-"),
-      districtName: cleanDistrict,
-      blockId:
-        cleanBlock.toLowerCase().includes("khunta")
-          ? "IN-B-3499"
-          : cleanBlock.toLowerCase().replace(/\s+/g, "-"),
-      blockName: cleanBlock,
-      blockLgdCode: null,
-      village: cleanVillage,
-      fullAddress: cleanLandmark ? `Near ${cleanLandmark}` : "",
-      pinCode: cleanPin,
-    }
+    try {
+      const cleanPhone = mobile.replace(/\D/g, "").slice(-10)
+      const cleanName = fullName.trim()
+      const cleanEmail = email.trim() || undefined
+      const cleanDistrict = district.trim()
+      const cleanState = stateName.trim()
+      const cleanBlock = cityBlock.trim()
+      const cleanVillage = streetVillage.trim()
+      const cleanLandmark = landmark.trim()
+      const cleanPin = pinCode.trim()
+      const authProvider: "google" | "phone" = authUid ? "google" : "phone"
 
-    const formattedAddress = [
-      cleanLandmark ? `Near ${cleanLandmark}` : "",
-      cleanVillage,
-      cleanBlock,
-      cleanDistrict,
-      cleanState,
-      `PIN ${cleanPin}`,
-    ]
-      .filter(Boolean)
-      .join(", ")
-
-    signInAccount({
-      provider: authUid ? "google" : "phone",
-      uid: authUid,
-      name: cleanName,
-      phone: cleanPhone,
-      email: cleanEmail,
-      photoUrl: authPhoto,
-    })
-
-    addSavedAddress({
-      label: resolvedAddressLabel,
-      recipientName: cleanName,
-      phone: cleanPhone,
-      structuredAddress,
-      isDefault: true,
-    })
-
-    if (topSize || bottomSize) {
-      updateGarmentSizes({
-        topShirt: topSize,
-        bottomTrouser: bottomSize,
-      })
-    }
-
-    if (supabase) {
-      try {
-        await supabase.from("online_customers").upsert(
-          {
-            phone_or_key: cleanPhone,
-            uid: authUid || null,
-            phone: cleanPhone,
-            name: cleanName,
-            email: cleanEmail || null,
-            address: formattedAddress,
-            auth_provider: authUid ? "google" : "phone",
-            photo_url: authPhoto || null,
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: "phone_or_key" }
-        )
-      } catch {
-        // Local profile is already saved
+      const structuredAddress: StructuredAddress = {
+        countryId: "IN",
+        countryName: "India",
+        stateId:
+          cleanState.toLowerCase() === "odisha"
+            ? "IN-21"
+            : cleanState.toLowerCase().replace(/\s+/g, "-"),
+        stateName: cleanState,
+        districtId:
+          cleanDistrict.toLowerCase() === "mayurbhanj"
+            ? "IN-D-365"
+            : cleanDistrict.toLowerCase().replace(/\s+/g, "-"),
+        districtName: cleanDistrict,
+        blockId:
+          cleanBlock.toLowerCase().includes("khunta")
+            ? "IN-B-3499"
+            : cleanBlock.toLowerCase().replace(/\s+/g, "-"),
+        blockName: cleanBlock,
+        blockLgdCode: null,
+        village: cleanVillage,
+        fullAddress: cleanLandmark ? `Near ${cleanLandmark}` : "",
+        pinCode: cleanPin,
       }
-    }
 
-    completeProfileGate()
+      const formattedAddress = [
+        cleanLandmark ? `Near ${cleanLandmark}` : "",
+        cleanVillage,
+        cleanBlock,
+        cleanDistrict,
+        cleanState,
+        `PIN ${cleanPin}`,
+      ]
+        .filter(Boolean)
+        .join(", ")
+
+      signInAccount({
+        provider: authProvider,
+        uid: authUid,
+        name: cleanName,
+        phone: cleanPhone,
+        email: cleanEmail,
+        photoUrl: authPhoto,
+      })
+
+      const createdAddress = addSavedAddress({
+        label: resolvedAddressLabel,
+        recipientName: cleanName,
+        phone: cleanPhone,
+        structuredAddress,
+        isDefault: true,
+      })
+
+      const nextSavedAddresses = [
+        createdAddress,
+        ...savedAddresses.map((a) => ({ ...a, isDefault: false })),
+      ]
+
+      const nextGarmentSizes = {
+        ...garmentSizes,
+        ...(topSize ? { topShirt: topSize } : {}),
+        ...(bottomSize ? { bottomTrouser: bottomSize } : {}),
+      }
+
+      if (topSize || bottomSize) {
+        updateGarmentSizes({
+          topShirt: topSize,
+          bottomTrouser: bottomSize,
+        })
+      }
+
+      const result = await persistCustomerProfile({
+        key: cleanPhone,
+        uid: authUid,
+        name: cleanName,
+        phone: cleanPhone,
+        email: cleanEmail,
+        photoUrl: authPhoto,
+        authProvider,
+        address: formattedAddress,
+        structuredAddress,
+        savedAddresses: nextSavedAddresses,
+        garmentSizes: nextGarmentSizes,
+        refundPreference,
+        appLanguage,
+        notificationPrefs,
+      })
+
+      if (!result.ok) {
+        setError(
+          result.error ||
+            "Could not save profile to Supabase. Please check your connection and try again."
+        )
+        return
+      }
+
+      void syncProfileNow()
+      completeProfileGate()
+    } finally {
+      setSaving(false)
+    }
   }
 
   return (
@@ -712,22 +740,34 @@ export default function StepProfileModal() {
                 </p>
               </div>
 
+              {error && (
+                <div className="rounded-xl bg-red-50 border border-red-200 px-3 py-2 text-xs font-medium text-red-700">
+                  {error}
+                </div>
+              )}
+
               <div className="flex gap-2 pt-1">
                 <button
                   type="button"
+                  disabled={saving}
                   onClick={() => setStep(2)}
-                  className="px-4 h-11 rounded-xl border border-[#E5E7EB] text-xs font-semibold text-[#252B35] hover:bg-[#F3F6F9] flex items-center gap-1"
+                  className="px-4 h-11 rounded-xl border border-[#E5E7EB] text-xs font-semibold text-[#252B35] hover:bg-[#F3F6F9] flex items-center gap-1 disabled:opacity-60"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />
                   <span>Back</span>
                 </button>
                 <button
                   type="button"
+                  disabled={saving}
                   onClick={handleFinish}
-                  className="flex-1 h-11 rounded-xl bg-[#087F5B] hover:bg-[#066749] text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm transition"
+                  className="flex-1 h-11 rounded-xl bg-[#087F5B] hover:bg-[#066749] text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm transition disabled:opacity-60"
                 >
-                  <Check className="w-4 h-4" />
-                  <span>Save &amp; Continue</span>
+                  {saving ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Check className="w-4 h-4" />
+                  )}
+                  <span>{saving ? "Saving to Supabase..." : "Save & Continue"}</span>
                 </button>
               </div>
             </div>

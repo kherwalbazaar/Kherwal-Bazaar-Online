@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from "next/server"
 import {
-  listCustomerProfiles,
+  listCustomerProfilesWithMeta,
+  setCustomerBlockedStatus,
   upsertCustomerProfileWithStatus,
 } from "@/lib/server/commerceStore"
+import { requireAdminRequest } from "@/lib/server/adminGuard"
 import type { SavedAddress, StructuredAddress } from "@/lib/address"
 import type { AppLanguage } from "@/lib/profileTranslations"
 
@@ -10,9 +12,13 @@ export const dynamic = "force-dynamic"
 
 export async function GET() {
   try {
-    const customers = await listCustomerProfiles()
+    const result = await listCustomerProfilesWithMeta()
     return NextResponse.json(
-      { customers },
+      {
+        customers: result.customers,
+        supabaseOk: result.supabaseOk,
+        supabaseError: result.supabaseError,
+      },
       { status: 200, headers: { "Cache-Control": "no-store" } }
     )
   } catch (err) {
@@ -95,6 +101,38 @@ export async function POST(request: NextRequest) {
     console.error("POST /api/customers failed:", err)
     const message =
       err instanceof Error ? err.message : "Failed to save customer profile"
+    return NextResponse.json({ error: message }, { status: 500 })
+  }
+}
+
+export async function PATCH(request: NextRequest) {
+  const denied = requireAdminRequest(request)
+  if (denied) return denied
+
+  try {
+    const body = (await request.json()) as {
+      key?: string
+      blocked?: boolean
+    }
+    const key = String(body?.key || "").trim()
+    if (!key) {
+      return NextResponse.json(
+        { error: "Customer key is required." },
+        { status: 400 }
+      )
+    }
+
+    const result = await setCustomerBlockedStatus(key, Boolean(body.blocked))
+    if (!result.ok) {
+      return NextResponse.json(
+        { error: result.supabaseError || "Customer not found." },
+        { status: 404 }
+      )
+    }
+    return NextResponse.json(result, { status: 200 })
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : "Failed to update customer status"
     return NextResponse.json({ error: message }, { status: 500 })
   }
 }

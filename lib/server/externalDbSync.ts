@@ -127,15 +127,100 @@ async function supabaseUpsert(
   }
 }
 
-async function supabaseSelect<T>(query: string): Promise<T[] | null> {
+async function supabaseSelectWithStatus<T>(
+  query: string
+): Promise<{ ok: boolean; data: T[] | null; error?: string }> {
   const sb = getSupabaseConfig()
-  const res = await fetchJsonWithTimeout<T[]>(`${sb.url}/rest/v1/${query}`, {
-    headers: {
-      apikey: sb.key,
-      Authorization: `Bearer ${sb.key}`,
-    },
-  })
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 5000)
+  try {
+    const res = await fetch(`${sb.url}/rest/v1/${query}`, {
+      headers: {
+        apikey: sb.key,
+        Authorization: `Bearer ${sb.key}`,
+      },
+      cache: "no-store",
+      signal: controller.signal,
+    })
+    if (!res.ok) {
+      const errorText = await res.text().catch(() => "")
+      return {
+        ok: false,
+        data: null,
+        error: errorText || `Supabase HTTP ${res.status}`,
+      }
+    }
+    const text = await res.text()
+    if (!text) return { ok: true, data: [] }
+    const parsed = JSON.parse(text) as T[]
+    return { ok: true, data: Array.isArray(parsed) ? parsed : [] }
+  } catch (err) {
+    return {
+      ok: false,
+      data: null,
+      error: err instanceof Error ? err.message : "Network error",
+    }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function supabaseSelect<T>(query: string): Promise<T[] | null> {
+  const res = await supabaseSelectWithStatus<T>(query)
   return res.ok && Array.isArray(res.data) ? res.data : null
+}
+
+function mapSupabaseCustomerRow(
+  r: Record<string, unknown>,
+  fallbackKey = ""
+): OnlineCustomerProfileRecord {
+  const nowIso = new Date().toISOString()
+  return {
+    key: String(r.phone_or_key || fallbackKey || ""),
+    uid: r.uid ? String(r.uid) : undefined,
+    name: String(r.name || "Kherwal Member"),
+    phone: String(r.phone || ""),
+    email: r.email ? String(r.email) : undefined,
+    photoUrl: r.photo_url ? String(r.photo_url) : undefined,
+    authProvider:
+      r.auth_provider === "google" || r.auth_provider === "phone"
+        ? r.auth_provider
+        : undefined,
+    address: String(r.address || ""),
+    structuredAddress: r.structured_address
+      ? (r.structured_address as OnlineCustomerProfileRecord["structuredAddress"])
+      : undefined,
+    savedAddresses: Array.isArray(r.saved_addresses)
+      ? (r.saved_addresses as OnlineCustomerProfileRecord["savedAddresses"])
+      : undefined,
+    garmentSizes: r.garment_sizes
+      ? (r.garment_sizes as OnlineCustomerProfileRecord["garmentSizes"])
+      : undefined,
+    refundPreference: r.refund_preference
+      ? (r.refund_preference as OnlineCustomerProfileRecord["refundPreference"])
+      : undefined,
+    appLanguage:
+      r.app_language === "en" ||
+      r.app_language === "or" ||
+      r.app_language === "sat"
+        ? r.app_language
+        : undefined,
+    notificationPrefs: r.notification_prefs
+      ? (r.notification_prefs as OnlineCustomerProfileRecord["notificationPrefs"])
+      : undefined,
+    walletBalance: Number(r.wallet_balance || 0),
+    walletTransactions: Array.isArray(r.wallet_transactions)
+      ? (r.wallet_transactions as OnlineCustomerProfileRecord["walletTransactions"])
+      : [],
+    blocked: Boolean(r.blocked),
+    blockedAt: r.blocked_at ? String(r.blocked_at) : null,
+    khataCustomerId: r.khata_customer_id ? String(r.khata_customer_id) : null,
+    orderCount: Number(r.order_count || 0),
+    totalSpent: Number(r.total_spent || 0),
+    lastOrderAt: r.last_order_at ? String(r.last_order_at) : null,
+    createdAt: r.created_at ? String(r.created_at) : nowIso,
+    updatedAt: r.updated_at ? String(r.updated_at) : nowIso,
+  }
 }
 
 // =============================================================================
@@ -305,47 +390,7 @@ export async function pullCustomerProfileFromExternalDbs(identity: {
   for (const q of queries) {
     const rows = await supabaseSelect<Record<string, unknown>>(q)
     if (rows && rows[0]) {
-      const r = rows[0]
-      return {
-        key: String(r.phone_or_key || cleanKey || ""),
-        uid: r.uid ? String(r.uid) : undefined,
-        name: String(r.name || "Kherwal Member"),
-        phone: String(r.phone || ""),
-        email: r.email ? String(r.email) : undefined,
-        photoUrl: r.photo_url ? String(r.photo_url) : undefined,
-        authProvider:
-          r.auth_provider === "google" || r.auth_provider === "phone"
-            ? r.auth_provider
-            : undefined,
-        address: String(r.address || ""),
-        structuredAddress: r.structured_address
-          ? (r.structured_address as OnlineCustomerProfileRecord["structuredAddress"])
-          : undefined,
-        savedAddresses: Array.isArray(r.saved_addresses)
-          ? (r.saved_addresses as OnlineCustomerProfileRecord["savedAddresses"])
-          : undefined,
-        garmentSizes: r.garment_sizes
-          ? (r.garment_sizes as OnlineCustomerProfileRecord["garmentSizes"])
-          : undefined,
-        refundPreference: r.refund_preference
-          ? (r.refund_preference as OnlineCustomerProfileRecord["refundPreference"])
-          : undefined,
-        appLanguage:
-          r.app_language === "en" ||
-          r.app_language === "or" ||
-          r.app_language === "sat"
-            ? r.app_language
-            : undefined,
-        notificationPrefs: r.notification_prefs
-          ? (r.notification_prefs as OnlineCustomerProfileRecord["notificationPrefs"])
-          : undefined,
-        walletBalance: Number(r.wallet_balance || 0),
-        walletTransactions: Array.isArray(r.wallet_transactions)
-          ? (r.wallet_transactions as OnlineCustomerProfileRecord["walletTransactions"])
-          : [],
-        createdAt: r.created_at ? String(r.created_at) : undefined,
-        updatedAt: r.updated_at ? String(r.updated_at) : undefined,
-      }
+      return mapSupabaseCustomerRow(rows[0], cleanKey)
     }
   }
 
@@ -368,6 +413,198 @@ export async function pullCustomerProfileFromExternalDbs(identity: {
   }
 
   return null
+}
+
+function mergeCustomerRecords(
+  base: OnlineCustomerProfileRecord | undefined,
+  incoming: OnlineCustomerProfileRecord
+): OnlineCustomerProfileRecord {
+  if (!base) return incoming
+  const incomingIsNewer = newerIso(incoming.updatedAt, base.updatedAt) > 0
+  const primary = incomingIsNewer ? incoming : base
+  const secondary = incomingIsNewer ? base : incoming
+
+  const savedAddresses =
+    primary.savedAddresses && primary.savedAddresses.length > 0
+      ? primary.savedAddresses
+      : secondary.savedAddresses
+
+  const txMap = new Map<string, NonNullable<OnlineCustomerProfileRecord["walletTransactions"]>[number]>()
+  for (const t of secondary.walletTransactions || []) {
+    if (t?.id) txMap.set(t.id, t)
+  }
+  for (const t of primary.walletTransactions || []) {
+    if (t?.id) txMap.set(t.id, t)
+  }
+  const mergedTxs = Array.from(txMap.values()).sort((a, b) =>
+    newerIso(b.createdAt, a.createdAt)
+  )
+
+  return {
+    ...secondary,
+    ...primary,
+    key: primary.key || secondary.key,
+    uid: primary.uid || secondary.uid,
+    name:
+      primary.name && primary.name !== "Kherwal Guest"
+        ? primary.name
+        : secondary.name || primary.name,
+    phone: primary.phone || secondary.phone || "",
+    email: primary.email || secondary.email,
+    photoUrl: primary.photoUrl || secondary.photoUrl,
+    authProvider: primary.authProvider || secondary.authProvider,
+    address: primary.address || secondary.address || "",
+    structuredAddress: primary.structuredAddress || secondary.structuredAddress,
+    savedAddresses,
+    garmentSizes:
+      primary.garmentSizes && Object.values(primary.garmentSizes).some(Boolean)
+        ? primary.garmentSizes
+        : secondary.garmentSizes,
+    refundPreference:
+      primary.refundPreference &&
+      (primary.refundPreference.upiId || primary.refundPreference.accountNumber)
+        ? primary.refundPreference
+        : secondary.refundPreference,
+    appLanguage: primary.appLanguage || secondary.appLanguage,
+    notificationPrefs: primary.notificationPrefs || secondary.notificationPrefs,
+    walletBalance: Math.max(
+      Number(primary.walletBalance || 0),
+      Number(secondary.walletBalance || 0)
+    ),
+    walletTransactions: mergedTxs,
+    blocked:
+      primary.blocked !== undefined ? primary.blocked : secondary.blocked,
+    blockedAt:
+      primary.blockedAt !== undefined ? primary.blockedAt : secondary.blockedAt,
+    orderCount: Math.max(
+      Number(primary.orderCount || 0),
+      Number(secondary.orderCount || 0)
+    ),
+    totalSpent: Math.max(
+      Number(primary.totalSpent || 0),
+      Number(secondary.totalSpent || 0)
+    ),
+    lastOrderAt: primary.lastOrderAt || secondary.lastOrderAt || null,
+    createdAt:
+      newerIso(base.createdAt, incoming.createdAt) <= 0
+        ? base.createdAt || incoming.createdAt
+        : incoming.createdAt || base.createdAt,
+    updatedAt: primary.updatedAt || secondary.updatedAt,
+  }
+}
+
+export async function pullCustomerProfilesFromExternalDbs(
+  localCustomers: OnlineCustomerProfileRecord[]
+): Promise<{
+  customers: OnlineCustomerProfileRecord[]
+  changed: boolean
+  supabaseOk: boolean
+  supabaseError?: string
+}> {
+  const rtdbUrl = getRtdbUrl()
+  const customerMap = new Map<string, OnlineCustomerProfileRecord>()
+  for (const c of localCustomers) {
+    if (c?.key) customerMap.set(c.key, c)
+  }
+
+  let changed = false
+
+  const [fbRes, sbRes] = await Promise.all([
+    fetchJsonWithTimeout<Record<string, OnlineCustomerProfileRecord>>(
+      `${rtdbUrl}/online/customers.json`
+    ),
+    supabaseSelectWithStatus<Record<string, unknown>>(
+      "online_customers?select=*&order=updated_at.desc"
+    ),
+  ])
+
+  if (fbRes.ok && fbRes.data && typeof fbRes.data === "object") {
+    for (const [k, remote] of Object.entries(fbRes.data)) {
+      if (!remote || typeof remote !== "object") continue
+      const key = String(remote.key || k || "").trim()
+      if (!key) continue
+      const normalized: OnlineCustomerProfileRecord = {
+        ...remote,
+        key,
+        name: String(remote.name || "Kherwal Member"),
+        phone: String(remote.phone || ""),
+        address: String(remote.address || ""),
+        createdAt: remote.createdAt || new Date().toISOString(),
+        updatedAt: remote.updatedAt || remote.createdAt || new Date().toISOString(),
+      }
+      const existing = customerMap.get(key)
+      if (!existing || newerIso(normalized.updatedAt, existing.updatedAt) > 0) {
+        customerMap.set(key, mergeCustomerRecords(existing, normalized))
+        changed = true
+      }
+    }
+  }
+
+  if (sbRes.ok && Array.isArray(sbRes.data)) {
+    for (const row of sbRes.data) {
+      const mapped = mapSupabaseCustomerRow(row)
+      if (!mapped.key) continue
+      const existing = customerMap.get(mapped.key)
+      const merged = mergeCustomerRecords(existing, mapped)
+      if (!existing || JSON.stringify(existing) !== JSON.stringify(merged)) {
+        customerMap.set(mapped.key, merged)
+        changed = true
+      }
+    }
+  }
+
+  const customers = Array.from(customerMap.values()).sort((a, b) =>
+    newerIso(b.updatedAt, a.updatedAt)
+  )
+
+  return {
+    customers,
+    changed,
+    supabaseOk: sbRes.ok,
+    supabaseError: sbRes.error,
+  }
+}
+
+export async function updateSupabaseCustomerBlocked(
+  key: string,
+  blocked: boolean
+): Promise<{ ok: boolean; error?: string }> {
+  const sb = getSupabaseConfig()
+  const nowIso = new Date().toISOString()
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 5000)
+  try {
+    const res = await fetch(
+      `${sb.url}/rest/v1/online_customers?phone_or_key=eq.${encodeURIComponent(key)}`,
+      {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          apikey: sb.key,
+          Authorization: `Bearer ${sb.key}`,
+          Prefer: "return=minimal",
+        },
+        body: JSON.stringify({
+          blocked,
+          blocked_at: blocked ? nowIso : null,
+          updated_at: nowIso,
+        }),
+        signal: controller.signal,
+      }
+    )
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "")
+      return { ok: false, error: errText || `HTTP ${res.status}` }
+    }
+    return { ok: true }
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Network error",
+    }
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 // =============================================================================

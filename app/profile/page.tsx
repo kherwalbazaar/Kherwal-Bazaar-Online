@@ -22,6 +22,7 @@ import {
   Wallet,
 } from "lucide-react"
 import { useApp } from "@/components/AppProvider"
+import { persistCustomerProfile } from "@/lib/supabaseService"
 import ProfileAvatar from "@/components/ProfileAvatar"
 import AddressForm from "@/components/AddressForm"
 import AddressLabelBadge, {
@@ -81,6 +82,7 @@ export default function ProfilePage() {
     isAuthenticated,
     supabaseVerified,
     requireProfileForAction,
+    signInAccount,
     signOutAccount,
     clearGuestData,
     garmentSizes,
@@ -176,6 +178,36 @@ export default function ProfilePage() {
 
     setSavingAccount(true)
     try {
+      if (!isAuthenticated && cleanPhone.length === 10 && cleanName !== "Kherwal Guest") {
+        signInAccount({
+          provider: "phone",
+          name: cleanName,
+          phone: cleanPhone,
+          email: cleanEmail,
+        })
+        const saved = await persistCustomerProfile({
+          key: cleanPhone,
+          name: cleanName,
+          phone: cleanPhone,
+          email: cleanEmail,
+          authProvider: "phone",
+          address: profile.address,
+          structuredAddress: profile.structuredAddress,
+          savedAddresses,
+          garmentSizes,
+          refundPreference,
+          appLanguage,
+          notificationPrefs,
+        })
+        if (!saved.ok) {
+          setAccountError(
+            saved.error || "Could not save profile to database. Please try again."
+          )
+          return
+        }
+        setProfileOpen(false)
+        return
+      }
       const result = await updateProfile({
         name: cleanName,
         phone: cleanPhone,
@@ -416,14 +448,29 @@ export default function ProfilePage() {
         </div>
 
         {!isAuthenticated && (
-          <button
-            type="button"
-            onClick={() => setAuthOpen(true)}
-            className="w-full bg-white hover:bg-[#F3F6F9] text-[#173B65] font-bold text-xs py-2.5 px-4 rounded-xl shadow-sm flex items-center justify-center gap-2 transition"
-          >
-            <LogIn className="w-4 h-4" />
-            <span>{copy.loginCta}</span>
-          </button>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                requireProfileForAction(
+                  "Create your profile, delivery address & fit preferences",
+                  () => {}
+                )
+              }
+              className="w-full bg-[#087F5B] hover:bg-[#066749] text-white font-bold text-xs py-2.5 px-3 rounded-xl shadow-sm flex items-center justify-center gap-1.5 transition"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Create Profile</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setAuthOpen(true)}
+              className="w-full bg-white hover:bg-[#F3F6F9] text-[#173B65] font-bold text-xs py-2.5 px-3 rounded-xl shadow-sm flex items-center justify-center gap-1.5 transition"
+            >
+              <LogIn className="w-4 h-4" />
+              <span>{copy.loginCta}</span>
+            </button>
+          </div>
         )}
       </div>
 
@@ -826,24 +873,22 @@ export default function ProfilePage() {
                 placeholder="10-digit mobile number"
               />
             </div>
-            {isAuthenticated && (
-              <div>
-                <label
-                  htmlFor="account-email"
-                  className="block text-[11px] font-semibold text-[#252B35] mb-1"
-                >
-                  Email (optional)
-                </label>
-                <input
-                  id="account-email"
-                  type="email"
-                  value={accountEmail}
-                  onChange={(e) => setAccountEmail(e.target.value)}
-                  className="w-full px-3 py-2.5 rounded-xl border border-[#E5E7EB] bg-[#F3F6F9] text-xs text-[#252B35] focus:bg-white focus:border-[#173B65] outline-none"
-                  placeholder="you@example.com"
-                />
-              </div>
-            )}
+            <div>
+              <label
+                htmlFor="account-email"
+                className="block text-[11px] font-semibold text-[#252B35] mb-1"
+              >
+                Email (optional)
+              </label>
+              <input
+                id="account-email"
+                type="email"
+                value={accountEmail}
+                onChange={(e) => setAccountEmail(e.target.value)}
+                className="w-full px-3 py-2.5 rounded-xl border border-[#E5E7EB] bg-[#F3F6F9] text-xs text-[#252B35] focus:bg-white focus:border-[#173B65] outline-none"
+                placeholder="you@example.com"
+              />
+            </div>
             {accountError && (
               <div className="rounded-xl bg-red-50 border border-red-200 px-3 py-2 text-xs font-medium text-red-700">
                 {accountError}

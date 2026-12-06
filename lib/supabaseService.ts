@@ -68,6 +68,12 @@ export interface SupabaseCustomerPayload {
     note: string
     createdAt: string
   }>
+  blocked?: boolean
+  blocked_at?: string | null
+  khata_customer_id?: string | null
+  order_count?: number
+  total_spent?: number
+  last_order_at?: string | null
   created_at?: string
   updated_at?: string
 }
@@ -196,6 +202,19 @@ export async function deleteSupabaseGalleryImage(
   const { error } = await supabase.from("online_gallery").delete().eq("id", id)
   if (error) return { ok: false, error: describeSupabaseError(error) }
   return { ok: true }
+}
+
+export async function fetchSupabaseCustomers(): Promise<{
+  data: SupabaseCustomerPayload[]
+  error?: string
+}> {
+  if (!supabase) return { data: [], error: describeSupabaseError(null) }
+  const { data, error } = await supabase
+    .from("online_customers")
+    .select("*")
+    .order("updated_at", { ascending: false })
+  if (error) return { data: [], error: describeSupabaseError(error) }
+  return { data: (data || []) as SupabaseCustomerPayload[] }
 }
 
 export async function fetchSupabaseCustomerByIdentity(identity: {
@@ -423,15 +442,104 @@ export async function upsertSupabaseCustomer(
       return { ok: false, error: formatted }
     }
 
-    return {
-      ok: true,
-      fullSynced: false,
-      data: (baseData as SupabaseCustomerPayload) || extended,
-    }
+  return {
+    ok: true,
+    fullSynced: false,
+    data: (baseData as SupabaseCustomerPayload) || extended,
+  }
   } catch (err) {
     const formatted = describeSupabaseError(err)
     console.error("[Supabase] Unexpected exception in upsertSupabaseCustomer:", err)
     return { ok: false, error: formatted }
+  }
+}
+
+export async function persistCustomerProfile(input: {
+  key?: string
+  uid?: string
+  name: string
+  phone?: string
+  email?: string
+  photoUrl?: string
+  authProvider?: "phone" | "google"
+  address?: string
+  structuredAddress?: StructuredAddress | null
+  savedAddresses?: SavedAddress[]
+  clearAddresses?: boolean
+  garmentSizes?: SupabaseCustomerPayload["garment_sizes"]
+  refundPreference?: SupabaseCustomerPayload["refund_preference"]
+  appLanguage?: AppLanguage
+  notificationPrefs?: SupabaseCustomerPayload["notification_prefs"]
+}): Promise<{ ok: boolean; error?: string }> {
+  const cleanName = String(input.name || "").trim() || "Kherwal Member"
+  const rawPhone = String(input.phone || "").trim()
+  const digits = rawPhone.replace(/\D/g, "")
+  const phone10 = digits.length >= 10 ? digits.slice(-10) : digits
+  const cleanEmail = input.email?.trim().toLowerCase() || undefined
+  const cleanKey =
+    input.key?.trim() ||
+    phone10 ||
+    (cleanEmail
+      ? cleanEmail.replace(/[.#$\[\]/]/g, "_").slice(0, 120)
+      : "") ||
+    input.uid?.trim() ||
+    cleanName.toLowerCase().replace(/[^a-z0-9]+/g, "_")
+
+  const [apiRes, sbRes] = await Promise.all([
+    fetch("/api/customers", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        uid: input.uid || undefined,
+        name: cleanName,
+        phone: phone10 || rawPhone,
+        email: cleanEmail,
+        photoUrl: input.photoUrl || undefined,
+        authProvider: input.authProvider,
+        address: input.address || "",
+        structuredAddress: input.structuredAddress ?? undefined,
+        savedAddresses: input.savedAddresses,
+        clearAddresses: input.clearAddresses,
+        garmentSizes: input.garmentSizes,
+        refundPreference: input.refundPreference,
+        appLanguage: input.appLanguage,
+        notificationPrefs: input.notificationPrefs,
+      }),
+    })
+      .then(async (r) => ({ ok: r.ok, json: await r.json().catch(() => null) }))
+      .catch(() => ({ ok: false, json: null })),
+    upsertSupabaseCustomer({
+      phone_or_key: cleanKey,
+      uid: input.uid || null,
+      name: cleanName,
+      phone: phone10 || rawPhone,
+      email: cleanEmail || null,
+      photo_url: input.photoUrl || null,
+      auth_provider: input.authProvider || null,
+      address: input.address || "",
+      structured_address: input.structuredAddress ?? null,
+      ...(Array.isArray(input.savedAddresses) &&
+      (input.savedAddresses.length > 0 || input.clearAddresses)
+        ? { saved_addresses: input.savedAddresses }
+        : {}),
+      garment_sizes: input.garmentSizes,
+      refund_preference: input.refundPreference,
+      app_language: input.appLanguage,
+      notification_prefs: input.notificationPrefs,
+      updated_at: new Date().toISOString(),
+    }),
+  ])
+
+  const ok = Boolean(
+    (sbRes.ok && sbRes.fullSynced !== false) || apiRes.json?.supabaseOk
+  )
+  return {
+    ok,
+    error: ok
+      ? undefined
+      : sbRes.error ||
+        apiRes.json?.supabaseError ||
+        "Could not save profile to Supabase.",
   }
 }
 
@@ -495,6 +603,7 @@ export function subscribeStorefrontRealtime(handlers: {
   onCategoriesChange?: () => void
   onOrdersChange?: () => void
   onSettingsChange?: () => void
+  onCustomersChange?: () => void
 }): () => void {
   if (!supabase) return () => {}
 
@@ -519,6 +628,11 @@ export function subscribeStorefrontRealtime(handlers: {
       "postgres_changes",
       { event: "*", schema: "public", table: "payment_charge_settings" },
       () => handlers.onSettingsChange?.()
+    )
+    .on(
+      "postgres_changes",
+      { event: "*", schema: "public", table: "online_customers" },
+      () => handlers.onCustomersChange?.()
     )
     .subscribe()
 

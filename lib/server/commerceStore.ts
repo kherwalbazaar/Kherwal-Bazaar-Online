@@ -15,11 +15,13 @@ import type { AppLanguage } from "@/lib/profileTranslations"
 import { signCheckoutIntent, verifyCheckoutIntent } from "./paymentCrypto"
 import {
   pullCustomerProfileFromExternalDbs,
+  pullCustomerProfilesFromExternalDbs,
   pullOrdersFromExternalDbs,
   pullSettingsFromExternalDbs,
   syncCustomerProfileToExternalDbs,
   syncOrderMutationToExternalDbs,
   syncSettingsToExternalDbs,
+  updateSupabaseCustomerBlocked,
 } from "./externalDbSync"
 
 export type OrderStatus =
@@ -190,6 +192,12 @@ export type OnlineCustomerProfileRecord = {
   }
   walletBalance?: number
   walletTransactions?: WalletTransaction[]
+  blocked?: boolean
+  blockedAt?: string | null
+  khataCustomerId?: string | null
+  orderCount?: number
+  totalSpent?: number
+  lastOrderAt?: string | null
   createdAt: string
   updatedAt: string
 }
@@ -1856,7 +1864,121 @@ export async function upsertCustomerProfile(
   return customer
 }
 
-export async function listCustomerProfiles(): Promise<OnlineCustomerProfileRecord[]> {
+export async function listCustomerProfilesWithMeta(): Promise<{
+  customers: OnlineCustomerProfileRecord[]
+  supabaseOk: boolean
+  supabaseError?: string
+}> {
   const store = await readStore()
-  return store.customers
+  const [pulledCustomers, pulledOrders] = await Promise.all([
+    pullCustomerProfilesFromExternalDbs(store.customers),
+    pullOrdersFromExternalDbs({
+      orders: store.orders,
+      transactions: store.transactions,
+      refunds: store.refunds,
+    }),
+  ])
+
+  if (pulledCustomers.changed || pulledOrders.changed) {
+    await withStoreLock(async () => {
+      const latest = await readStore()
+      if (pulledCustomers.changed) {
+        latest.customers = pulledCustomers.customers
+      }
+      if (pulledOrders.changed) {
+        latest.orders = pulledOrders.orders
+        latest.transactions = pulledOrders.transactions
+        latest.refunds = pulledOrders.refunds
+      }
+      await writeStore(latest)
+    })
+  }
+
+  const orders = pulledOrders.orders
+  const enriched = pulledCustomers.customers.map((cust) => {
+    const custPhone10 = normalizePhone10(cust.phone || cust.key)
+    const custEmail = String(cust.email || "").trim().toLowerCase()
+    const custUid = String(cust.uid || "").trim()
+
+    const matchingOrders = orders.filter((o) => {
+      if (o.customerKey && o.customerKey === cust.key) return true
+      if (custUid && o.customer.uid && o.customer.uid === custUid) return true
+      const ordPhone = normalizePhone10(o.customer.phone)
+      if (custPhone10 && ordPhone && custPhone10 === ordPhone) return true
+      const ordEmail = String(o.customer.email || "").trim().toLowerCase()
+      if (custEmail && ordEmail && custEmail === ordEmail) return true
+      return false
+    })
+
+    const activeOrders = matchingOrders.filter(
+      (o) => o.orderStatus !== "CANCELLED"
+    )
+    const computedSpent = activeOrders.reduce(
+      (sum, o) => sum + Math.max(0, Number(o.finalTotal || 0)),
+      0
+    )
+    const latestOrderAt =
+      matchingOrders[0]?.createdAt || cust.lastOrderAt || null
+
+    return {
+      ...cust,
+      orderCount: Math.max(Number(cust.orderCount || 0), matchingOrders.length),
+      totalSpent: Math.max(Number(cust.totalSpent || 0), computedSpent),
+      lastOrderAt: latestOrderAt,
+    }
+  })
+
+  return {
+    customers: enriched,
+    supabaseOk: pulledCustomers.supabaseOk,
+    supabaseError: pulledCustomers.supabaseError,
+  }
+}
+
+export async function listCustomerProfiles(): Promise<OnlineCustomerProfileRecord[]> {
+  const { customers } = await listCustomerProfilesWithMeta()
+  return customers
+}
+
+export async function setCustomerBlockedStatus(
+  key: string,
+  blocked: boolean
+): Promise<{
+  ok: boolean
+  customer?: OnlineCustomerProfileRecord
+  supabaseOk: boolean
+  supabaseError?: string
+}> {
+  const cleanKey = String(key || "").trim()
+  if (!cleanKey) {
+    return { ok: false, supabaseOk: false, supabaseError: "Customer key required." }
+  }
+  const nowIso = new Date().toISOString()
+
+  const updatedLocal = await withStoreLock(async () => {
+    const store = await readStore()
+    const idx = store.customers.findIndex((c) => c.key === cleanKey)
+    if (idx < 0) return undefined
+    const next: OnlineCustomerProfileRecord = {
+      ...store.customers[idx],
+      blocked,
+      blockedAt: blocked ? nowIso : null,
+      updatedAt: nowIso,
+    }
+    store.customers[idx] = next
+    await writeStore(store)
+    return next
+  })
+
+  const sbRes = await updateSupabaseCustomerBlocked(cleanKey, blocked)
+  if (updatedLocal) {
+    await syncCustomerProfileToExternalDbs(updatedLocal).catch(() => {})
+  }
+
+  return {
+    ok: Boolean(updatedLocal || sbRes.ok),
+    customer: updatedLocal,
+    supabaseOk: sbRes.ok,
+    supabaseError: sbRes.error,
+  }
 }

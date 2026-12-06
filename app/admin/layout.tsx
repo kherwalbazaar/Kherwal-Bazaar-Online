@@ -6,6 +6,7 @@ import { useRouter, usePathname } from "next/navigation"
 import { Home, Package, ShoppingCart, Users, BarChart3, LogOut, User, FolderTree, Settings } from "lucide-react"
 import { getProducts } from "@/lib/getProducts"
 import { DEFAULT_CATEGORIES } from "@/lib/constants"
+import { subscribeStorefrontRealtime } from "@/lib/supabaseService"
 
 export default function AdminLayout({ children }: { children: ReactNode }) {
   const router = useRouter()
@@ -15,6 +16,8 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
   const [menuOpen, setMenuOpen] = useState(false)
   const [productCount, setProductCount] = useState(0)
   const [categoryCount, setCategoryCount] = useState(0)
+  const [orderCount, setOrderCount] = useState(0)
+  const [customerCount, setCustomerCount] = useState(0)
 
   useEffect(() => {
     const authed = typeof window !== "undefined" && localStorage.getItem("adminAuthed") === "true"
@@ -29,14 +32,40 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
     }
   }, [router, pathname])
 
-  // Fetch counts from Google Sheet
+  // Fetch counts from catalog, orders & Supabase customers
   useEffect(() => {
+    let active = true
     async function fetchCounts() {
-      const products = await getProducts()
-      setProductCount(products.length)
+      const [products, ordersRes, customersRes] = await Promise.all([
+        getProducts().catch(() => []),
+        fetch("/api/orders", { cache: "no-store" })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
+        fetch("/api/customers", { cache: "no-store" })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
+      ])
+      if (!active) return
+      setProductCount(Array.isArray(products) ? products.length : 0)
       setCategoryCount(DEFAULT_CATEGORIES.length)
+      setOrderCount(Array.isArray(ordersRes?.orders) ? ordersRes.orders.length : 0)
+      setCustomerCount(
+        Array.isArray(customersRes?.customers) ? customersRes.customers.length : 0
+      )
     }
-    fetchCounts()
+    void fetchCounts()
+    const unsubscribe = subscribeStorefrontRealtime({
+      onOrdersChange: () => {
+        void fetchCounts()
+      },
+      onCustomersChange: () => {
+        void fetchCounts()
+      },
+    })
+    return () => {
+      active = false
+      unsubscribe()
+    }
   }, [])
 
   const nav = useMemo(
@@ -111,7 +140,7 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
                       className={`${active ? "bg-white/20 text-white" : "bg-white/10 text-white/90"
                         } ml-auto rounded-full px-2 py-0.5 text-[11px] leading-none`}
                     >
-                      0
+                      {orderCount}
                     </span>
                   )}
                   {item.href === "/admin/customers" && (
@@ -119,7 +148,7 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
                       className={`${active ? "bg-white/20 text-white" : "bg-white/10 text-white/90"
                         } ml-auto rounded-full px-2 py-0.5 text-[11px] leading-none`}
                     >
-                      0
+                      {customerCount}
                     </span>
                   )}
                 </Link>
