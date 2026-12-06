@@ -196,8 +196,7 @@ export default function RootLayout({
 
         {/* Preload critical resources */}
         <link rel="preload" href="/favicon.ico" as="image" type="image/x-icon" />
-      </head>
-      <body className="bg-[#F3F6F9] text-[#252B35] min-h-screen">
+
         {/* Explicit icon and social preview tags for broad compatibility */}
         <link rel="icon" href={siteConfig.ogImage} sizes="32x32" type="image/png" />
         <link
@@ -224,6 +223,8 @@ export default function RootLayout({
           name="twitter:image"
           content={siteConfig.ogImage}
         />
+      </head>
+      <body className="bg-[#F3F6F9] text-[#252B35] min-h-screen">
         <AppProvider>
           <HeaderWrapper />
           <PwaPrompt />

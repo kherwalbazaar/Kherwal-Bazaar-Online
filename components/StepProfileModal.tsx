@@ -1,6 +1,6 @@
-"use client"
+"use client";
 
-import { useEffect, useState } from "react"
+import { useEffect, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -10,19 +10,15 @@ import {
   Ruler,
   User,
   X,
-} from "lucide-react"
-import { useApp } from "./AppProvider"
-import {
-  getFirebaseUserPhotoUrl,
-  isFirebaseAuthConfigured,
-  signInWithGoogleAuth,
-} from "@/lib/firebaseClient"
-import type { StructuredAddress } from "@/lib/address"
+} from "lucide-react";
+import { useApp } from "./AppProvider";
+import { supabase } from "@/lib/supabaseClient";
+import type { StructuredAddress } from "@/lib/address";
 
-const STEP_LABELS = ["Account", "Address", "Preferences"] as const
-const ADDRESS_TAGS = ["Home", "Shop/Office", "Other"] as const
-const TOP_SIZE_OPTIONS = ["XS", "S", "M", "L", "XL", "XXL", "3XL"]
-const BOTTOM_SIZE_OPTIONS = ["28", "30", "32", "34", "36", "38", "40"]
+const STEP_LABELS = ["Account", "Address", "Preferences"] as const;
+const ADDRESS_TAGS = ["Home", "Shop/Office", "Other"] as const;
+const TOP_SIZE_OPTIONS = ["XS", "S", "M", "L", "XL", "XXL", "3XL"];
+const BOTTOM_SIZE_OPTIONS = ["28", "30", "32", "34", "36", "38", "40"];
 
 function GoogleBadgeIcon() {
   return (
@@ -44,7 +40,7 @@ function GoogleBadgeIcon() {
         d="M12 6c1.47 0 2.79.51 3.83 1.5l2.87-2.87C16.95 2.99 14.7 2 12 2A10 10 0 0 0 3.1 7.4l3.41 2.64C7.28 7.72 9.45 6 12 6Z"
       />
     </svg>
-  )
+  );
 }
 
 export default function StepProfileModal() {
@@ -58,140 +54,168 @@ export default function StepProfileModal() {
     signInAccount,
     addSavedAddress,
     updateGarmentSizes,
-  } = useApp()
+  } = useApp();
 
-  const [step, setStep] = useState<1 | 2 | 3>(1)
-  const [error, setError] = useState<string | null>(null)
-  const [googleBusy, setGoogleBusy] = useState(false)
+  const [step, setStep] = useState<1 | 2 | 3>(1);
+  const [error, setError] = useState<string | null>(null);
+  const [googleBusy, setGoogleBusy] = useState(false);
 
-  // Step 1: Identity
-  const [fullName, setFullName] = useState("")
-  const [mobile, setMobile] = useState("")
-  const [email, setEmail] = useState("")
-  const [googleUid, setGoogleUid] = useState<string | undefined>(undefined)
-  const [googlePhoto, setGooglePhoto] = useState<string | undefined>(undefined)
+  const [fullName, setFullName] = useState("");
+  const [mobile, setMobile] = useState("");
+  const [email, setEmail] = useState("");
+  const [authUid, setAuthUid] = useState<string | undefined>(undefined);
+  const [authPhoto, setAuthPhoto] = useState<string | undefined>(undefined);
 
-  // Step 2: Delivery Address
-  const [addressTag, setAddressTag] =
-    useState<(typeof ADDRESS_TAGS)[number]>("Home")
-  const [customTag, setCustomTag] = useState("")
-  const [streetVillage, setStreetVillage] = useState("")
-  const [landmark, setLandmark] = useState("")
-  const [cityBlock, setCityBlock] = useState("")
-  const [district, setDistrict] = useState("Mayurbhanj")
-  const [stateName, setStateName] = useState("Odisha")
-  const [pinCode, setPinCode] = useState("")
+  const [addressTag, setAddressTag] = useState<(typeof ADDRESS_TAGS)[number]>("Home");
+  const [customTag, setCustomTag] = useState("");
+  const [streetVillage, setStreetVillage] = useState("");
+  const [landmark, setLandmark] = useState("");
+  const [cityBlock, setCityBlock] = useState("");
+  const [district, setDistrict] = useState("Mayurbhanj");
+  const [stateName, setStateName] = useState("Odisha");
+  const [pinCode, setPinCode] = useState("");
 
-  // Step 3: Preferences
-  const [topSize, setTopSize] = useState("")
-  const [bottomSize, setBottomSize] = useState("")
+  const [topSize, setTopSize] = useState("");
+  const [bottomSize, setBottomSize] = useState("");
 
   useEffect(() => {
-    if (!profileGateOpen) return
-    setStep(1)
-    setError(null)
-    setFullName(profile.name === "Kherwal Guest" ? "" : profile.name)
-    setMobile(profile.phone || "")
-    setEmail(profile.email || "")
-    setGoogleUid(profile.uid)
-    setGooglePhoto(profile.photoUrl)
-    setAddressTag("Home")
-    setCustomTag("")
-    setStreetVillage(profile.structuredAddress?.village || "")
-    setLandmark("")
-    setCityBlock(profile.structuredAddress?.blockName || "")
-    setDistrict(profile.structuredAddress?.districtName || "Mayurbhanj")
-    setStateName(profile.structuredAddress?.stateName || "Odisha")
-    setPinCode(profile.structuredAddress?.pinCode || "")
-    setTopSize(garmentSizes.topShirt || "")
-    setBottomSize(garmentSizes.bottomTrouser || "")
-  }, [profileGateOpen, profile, garmentSizes])
+    if (!profileGateOpen) return;
+    setStep(1);
+    setError(null);
+    setFullName(profile.name === "Kherwal Guest" ? "" : profile.name);
+    setMobile(profile.phone || "");
+    setEmail(profile.email || "");
+    setAuthUid(profile.uid);
+    setAuthPhoto(profile.photoUrl);
+    setAddressTag("Home");
+    setCustomTag("");
+    setStreetVillage(profile.structuredAddress?.village || "");
+    setLandmark("");
+    setCityBlock(profile.structuredAddress?.blockName || "");
+    setDistrict(profile.structuredAddress?.districtName || "Mayurbhanj");
+    setStateName(profile.structuredAddress?.stateName || "Odisha");
+    setPinCode(profile.structuredAddress?.pinCode || "");
+    setTopSize(garmentSizes.topShirt || "");
+    setBottomSize(garmentSizes.bottomTrouser || "");
+  }, [profileGateOpen, profile, garmentSizes]);
+
+  useEffect(() => {
+    if (!profileGateOpen) return;
+
+    const syncFromSession = async () => {
+      const { data } = await supabase.auth.getUser();
+      const user = data?.user;
+      if (!user) return;
+      setAuthUid(user.id);
+      const meta = user.user_metadata || {};
+      const avatar =
+        (typeof meta.avatar_url === "string" && meta.avatar_url) ||
+        (typeof meta.picture === "string" && meta.picture) ||
+        undefined;
+      if (avatar) setAuthPhoto(avatar);
+      const displayName =
+        (typeof meta.full_name === "string" && meta.full_name) ||
+        (typeof meta.name === "string" && meta.name) ||
+        ""
+      if (displayName) setFullName((prev) => prev || displayName);
+      if (user.email) setEmail((prev) => prev || user.email!);
+      const rawPhone =
+        (typeof meta.phone === "string" && meta.phone) || user.phone || "";
+      if (rawPhone) {
+        const clean = rawPhone.replace(/\D/g, "").slice(-10);
+        if (clean) setMobile((prev) => prev || clean);
+      }
+    };
+
+    void syncFromSession();
+  }, [profileGateOpen]);
 
   if (!profileGateOpen) {
-    return null
+    return null;
   }
 
   const handleGoogleAutofill = async () => {
-    setError(null)
-    if (!isFirebaseAuthConfigured()) {
-      setError(
-        "Google Sign-In is not configured yet. Please enter your Full Name and 10-digit Mobile Number below."
-      )
-      return
-    }
-    setGoogleBusy(true)
+    setError(null);
+    setGoogleBusy(true);
     try {
-      const user = await signInWithGoogleAuth()
-      setGoogleUid(user.uid)
-      setGooglePhoto(getFirebaseUserPhotoUrl(user))
-      if (user.displayName) setFullName(user.displayName)
-      if (user.email) setEmail(user.email)
-      if (user.phoneNumber) {
-        setMobile(user.phoneNumber.replace(/\D/g, "").slice(-10))
+      const redirectTo =
+        typeof window !== "undefined" ? window.location.href : undefined;
+      const { error: oauthError } = await supabase.auth.signInWithOAuth({
+        provider: "google",
+        options: redirectTo ? { redirectTo } : undefined,
+      });
+      if (oauthError) {
+        throw oauthError;
       }
-    } catch (err: any) {
-      setError(err?.message || "Could not sign in with Google.")
-    } finally {
-      setGoogleBusy(false)
+    } catch (err: unknown) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Could not sign in with Google via Supabase."
+      );
+      setGoogleBusy(false);
     }
-  }
+  };
 
   const handleStep1Next = (e: React.FormEvent) => {
-    e.preventDefault()
-    setError(null)
+    e.preventDefault();
+    setError(null);
     if (!fullName.trim()) {
-      setError("Please enter your full name.")
-      return
+      setError("Please enter your full name.");
+      return;
     }
-    const cleanPhone = mobile.replace(/\D/g, "")
+    const cleanPhone = mobile.replace(/\D/g, "");
     if (!/^[6-9]\d{9}$/.test(cleanPhone)) {
-      setError("Please enter a valid 10-digit Indian mobile number.")
-      return
+      setError("Please enter a valid 10-digit Indian mobile number.");
+      return;
     }
-    setMobile(cleanPhone)
-    setStep(2)
-  }
+    setMobile(cleanPhone);
+    setStep(2);
+  };
 
   const handleStep2Next = (e: React.FormEvent) => {
-    e.preventDefault()
-    setError(null)
+    e.preventDefault();
+    setError(null);
     if (addressTag === "Other" && !customTag.trim()) {
-      setError("Please enter a label for your address (e.g. Village Home).")
-      return
+      setError("Please enter a label for your address (e.g. Village Home).");
+      return;
     }
     if (!streetVillage.trim()) {
-      setError("Please enter House / Village / Street.")
-      return
+      setError("Please enter House / Village / Street.");
+      return;
     }
     if (!cityBlock.trim()) {
-      setError("Please enter City / Block (e.g. Khunta / Bahanada).")
-      return
+      setError("Please enter City / Block (e.g. Khunta / Bahanada).");
+      return;
     }
     if (!district.trim()) {
-      setError("Please enter your District.")
-      return
+      setError("Please enter your District.");
+      return;
     }
     if (!stateName.trim()) {
-      setError("Please enter your State.")
-      return
+      setError("Please enter your State.");
+      return;
     }
     if (!/^\d{6}$/.test(pinCode.trim())) {
-      setError("Please enter a valid 6-digit PIN Code (e.g. 757104).")
-      return
+      setError("Please enter a valid 6-digit PIN Code (e.g. 757104).");
+      return;
     }
-    setStep(3)
-  }
+    setStep(3);
+  };
 
   const resolvedAddressLabel =
-    addressTag === "Other" ? customTag.trim() || "Other" : addressTag
+    addressTag === "Other" ? customTag.trim() || "Other" : addressTag;
 
-  const handleFinish = () => {
-    const cleanPhone = mobile.replace(/\D/g, "").slice(-10)
-    const cleanDistrict = district.trim()
-    const cleanState = stateName.trim()
-    const cleanBlock = cityBlock.trim()
-    const cleanVillage = streetVillage.trim()
-    const cleanLandmark = landmark.trim()
+  const handleFinish = async () => {
+    const cleanPhone = mobile.replace(/\D/g, "").slice(-10);
+    const cleanName = fullName.trim();
+    const cleanEmail = email.trim() || undefined;
+    const cleanDistrict = district.trim();
+    const cleanState = stateName.trim();
+    const cleanBlock = cityBlock.trim();
+    const cleanVillage = streetVillage.trim();
+    const cleanLandmark = landmark.trim();
+    const cleanPin = pinCode.trim();
 
     const structuredAddress: StructuredAddress = {
       countryId: "IN",
@@ -214,35 +238,63 @@ export default function StepProfileModal() {
       blockLgdCode: null,
       village: cleanVillage,
       fullAddress: cleanLandmark ? `Near ${cleanLandmark}` : "",
-      pinCode: pinCode.trim(),
-    }
+      pinCode: cleanPin,
+    };
+
+    const formattedAddress = [
+      cleanLandmark ? `Near ${cleanLandmark}` : "",
+      cleanVillage,
+      cleanBlock,
+      cleanDistrict,
+      cleanState,
+      `PIN ${cleanPin}`,
+    ]
+      .filter(Boolean)
+      .join(", ");
 
     signInAccount({
-      provider: googleUid ? "google" : "phone",
-      uid: googleUid,
-      name: fullName.trim(),
+      provider: authUid ? "google" : "phone",
+      uid: authUid,
+      name: cleanName,
       phone: cleanPhone,
-      email: email.trim() || undefined,
-      photoUrl: googlePhoto,
-    })
+      email: cleanEmail,
+      photoUrl: authPhoto,
+    });
 
     addSavedAddress({
       label: resolvedAddressLabel,
-      recipientName: fullName.trim(),
+      recipientName: cleanName,
       phone: cleanPhone,
       structuredAddress,
       isDefault: true,
-    })
+    });
 
     if (topSize || bottomSize) {
       updateGarmentSizes({
         topShirt: topSize,
         bottomTrouser: bottomSize,
-      })
+      });
     }
 
-    completeProfileGate()
-  }
+    try {
+      await supabase.from("online_customers").upsert(
+        {
+          phone: cleanPhone,
+          name: cleanName,
+          email: cleanEmail || null,
+          address: formattedAddress,
+          auth_provider: authUid ? "google" : "phone",
+          photo_url: authPhoto || null,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "phone" }
+      );
+    } catch {
+      
+    }
+
+    completeProfileGate();
+  };
 
   return (
     <div
@@ -256,7 +308,6 @@ export default function StepProfileModal() {
         className="w-full max-w-md bg-white rounded-t-[28px] sm:rounded-3xl max-h-[90vh] flex flex-col overflow-hidden shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Dark Navy Header + Step Indicator */}
         <div className="brand-header-bg text-white px-5 pt-4 pb-4 space-y-3">
           <div className="flex items-start justify-between gap-3">
             <div>
@@ -294,7 +345,6 @@ export default function StepProfileModal() {
           </div>
         </div>
 
-        {/* Step Body */}
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
           {step === 1 && (
             <form onSubmit={handleStep1Next} className="space-y-3">
@@ -548,8 +598,8 @@ export default function StepProfileModal() {
                 <button
                   type="button"
                   onClick={() => {
-                    setError(null)
-                    setStep(1)
+                    setError(null);
+                    setStep(1);
                   }}
                   className="px-4 h-11 rounded-xl border border-[#E5E7EB] text-xs font-semibold text-[#252B35] hover:bg-[#F3F6F9] flex items-center gap-1"
                 >
@@ -672,5 +722,5 @@ export default function StepProfileModal() {
         </div>
       </div>
     </div>
-  )
+  );
 }
