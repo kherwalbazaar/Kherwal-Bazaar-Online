@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import {
   ChevronRight,
@@ -77,6 +77,7 @@ export default function ProfilePage() {
     profile,
     authSession,
     updateProfile,
+    syncProfileNow,
     isAuthenticated,
     supabaseVerified,
     requireProfileForAction,
@@ -117,6 +118,20 @@ export default function ProfilePage() {
   const [accountName, setAccountName] = useState(profile.name)
   const [accountPhone, setAccountPhone] = useState(profile.phone)
   const [accountEmail, setAccountEmail] = useState(profile.email || "")
+  const [savingAccount, setSavingAccount] = useState(false)
+  const [accountError, setAccountError] = useState<string | null>(null)
+  const [retryingSync, setRetryingSync] = useState(false)
+  const didAutoRetryRef = useRef(false)
+
+  useEffect(() => {
+    if (!isAuthenticated || supabaseVerified) {
+      didAutoRetryRef.current = false
+      return
+    }
+    if (didAutoRetryRef.current) return
+    didAutoRetryRef.current = true
+    void syncProfileNow()
+  }, [isAuthenticated, supabaseVerified, syncProfileNow])
 
   // Multi-address modal state
   const [addrLabelChoice, setAddrLabelChoice] =
@@ -139,17 +154,43 @@ export default function ProfilePage() {
     setAccountName(profile.name)
     setAccountPhone(profile.phone)
     setAccountEmail(profile.email || "")
+    setAccountError(null)
     setProfileOpen(true)
   }
 
-  const saveAccount = (e: React.FormEvent) => {
+  const saveAccount = async (e: React.FormEvent) => {
     e.preventDefault()
-    updateProfile({
-      name: accountName.trim() || (isAuthenticated ? "Kherwal Member" : "Kherwal Guest"),
-      phone: accountPhone.trim(),
-      email: accountEmail.trim() || undefined,
-    })
-    setProfileOpen(false)
+    if (savingAccount) return
+    setAccountError(null)
+
+    const cleanName =
+      accountName.trim() || (isAuthenticated ? "Kherwal Member" : "Kherwal Guest")
+    const rawPhone = accountPhone.trim()
+    const digits = rawPhone.replace(/\D/g, "")
+    if (rawPhone && digits.length < 10) {
+      setAccountError("Please enter a valid 10-digit mobile number.")
+      return
+    }
+    const cleanPhone = digits.length >= 10 ? digits.slice(-10) : ""
+    const cleanEmail = accountEmail.trim() || undefined
+
+    setSavingAccount(true)
+    try {
+      const result = await updateProfile({
+        name: cleanName,
+        phone: cleanPhone,
+        email: cleanEmail,
+      })
+      if (isAuthenticated && !result.ok) {
+        setAccountError(
+          result.error || "Could not save profile to database. Please try again."
+        )
+        return
+      }
+      setProfileOpen(false)
+    } finally {
+      setSavingAccount(false)
+    }
   }
 
   const openAddAddress = () => {
@@ -310,21 +351,34 @@ export default function ProfilePage() {
                 <h1 className="text-white font-bold text-lg leading-tight truncate">
                   {isAuthenticated ? profile.name : "Kherwal Guest"}
                 </h1>
-                {isAuthenticated && (
-                  <span
-                    title={
-                      supabaseVerified
-                        ? "All profile & delivery address data saved in Supabase"
-                        : "Syncing profile & delivery address to Supabase..."
-                    }
-                    className={`inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[10px] font-bold text-white shrink-0 ${
-                      supabaseVerified ? "bg-[#087F5B]" : "bg-amber-500/90"
-                    }`}
-                  >
-                    <ShieldCheck className="w-3 h-3" />
-                    {supabaseVerified ? "Verified" : "Syncing"}
-                  </span>
-                )}
+                {isAuthenticated &&
+                  (supabaseVerified ? (
+                    <span
+                      title="All profile & delivery address data saved in Supabase"
+                      className="inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[10px] font-bold text-white shrink-0 bg-[#087F5B]"
+                    >
+                      <ShieldCheck className="w-3 h-3" />
+                      Verified
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={retryingSync}
+                      onClick={async () => {
+                        setRetryingSync(true)
+                        try {
+                          await syncProfileNow()
+                        } finally {
+                          setRetryingSync(false)
+                        }
+                      }}
+                      title="Profile not yet synced to Supabase. Tap to sync now."
+                      className="inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[10px] font-bold text-white shrink-0 bg-amber-500/90 hover:bg-amber-500 transition disabled:opacity-60"
+                    >
+                      <ShieldCheck className="w-3 h-3" />
+                      {retryingSync ? "Syncing..." : "Syncing · Retry"}
+                    </button>
+                  ))}
               </div>
 
               {isAuthenticated ? (
@@ -790,11 +844,17 @@ export default function ProfilePage() {
                 />
               </div>
             )}
+            {accountError && (
+              <div className="rounded-xl bg-red-50 border border-red-200 px-3 py-2 text-xs font-medium text-red-700">
+                {accountError}
+              </div>
+            )}
             <button
               type="submit"
-              className="w-full bg-[#173B65] hover:bg-[#122E50] text-white font-semibold py-2.5 rounded-xl text-sm transition"
+              disabled={savingAccount}
+              className="w-full bg-[#173B65] hover:bg-[#122E50] text-white font-semibold py-2.5 rounded-xl text-sm transition disabled:opacity-60"
             >
-              Save Account
+              {savingAccount ? "Saving to Database..." : "Save Account"}
             </button>
           </form>
         </DialogContent>

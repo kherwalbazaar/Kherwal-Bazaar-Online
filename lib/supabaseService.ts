@@ -214,24 +214,26 @@ export async function fetchSupabaseCustomerByIdentity(identity: {
         .from("online_customers")
         .select("*")
         .eq("uid", cleanUid)
-        .maybeSingle()
-      if (data) return data as SupabaseCustomerPayload
+        .order("updated_at", { ascending: false })
+        .limit(1)
+      if (data && data[0]) return data[0] as SupabaseCustomerPayload
     }
     if (cleanPhone.length === 10) {
       const { data } = await supabase
         .from("online_customers")
         .select("*")
         .eq("phone_or_key", cleanPhone)
-        .maybeSingle()
-      if (data) return data as SupabaseCustomerPayload
+        .limit(1)
+      if (data && data[0]) return data[0] as SupabaseCustomerPayload
     }
     if (cleanEmail) {
       const { data } = await supabase
         .from("online_customers")
         .select("*")
         .eq("email", cleanEmail)
-        .maybeSingle()
-      if (data) return data as SupabaseCustomerPayload
+        .order("updated_at", { ascending: false })
+        .limit(1)
+      if (data && data[0]) return data[0] as SupabaseCustomerPayload
     }
   } catch {
     return null
@@ -294,6 +296,41 @@ export async function upsertSupabaseCustomer(
       ...(payload.wallet_transactions !== undefined
         ? { wallet_transactions: payload.wallet_transactions }
         : {}),
+    }
+
+    // If an existing profile row was created under an email/uid key before a phone was added,
+    // migrate it in-place to the canonical phone_or_key when no row exists at cleanKey yet.
+    if (payload.uid || payload.email) {
+      const existingMatch = await fetchSupabaseCustomerByIdentity({
+        uid: payload.uid || undefined,
+        email: payload.email || undefined,
+        phone: cleanKey,
+      })
+      if (
+        existingMatch?.phone_or_key &&
+        existingMatch.phone_or_key !== cleanKey
+      ) {
+        const { data: targetRow } = await supabase
+          .from("online_customers")
+          .select("phone_or_key")
+          .eq("phone_or_key", cleanKey)
+          .limit(1)
+        if (!targetRow || targetRow.length === 0) {
+          const { data: migrated, error: migrateErr } = await supabase
+            .from("online_customers")
+            .update(extended)
+            .eq("phone_or_key", existingMatch.phone_or_key)
+            .select()
+            .limit(1)
+          if (!migrateErr && migrated && migrated[0]) {
+            return {
+              ok: true,
+              fullSynced: true,
+              data: migrated[0] as SupabaseCustomerPayload,
+            }
+          }
+        }
+      }
     }
 
     const { data, error } = await supabase

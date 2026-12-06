@@ -263,11 +263,13 @@ export async function pullCustomerProfileFromExternalDbs(identity: {
     )
   }
   if (cleanUid) {
-    queries.push(`online_customers?uid=eq.${encodeURIComponent(cleanUid)}&select=*`)
+    queries.push(
+      `online_customers?uid=eq.${encodeURIComponent(cleanUid)}&select=*&order=updated_at.desc&limit=1`
+    )
   }
   if (cleanEmail) {
     queries.push(
-      `online_customers?email=eq.${encodeURIComponent(cleanEmail)}&select=*`
+      `online_customers?email=eq.${encodeURIComponent(cleanEmail)}&select=*&order=updated_at.desc&limit=1`
     )
   }
 

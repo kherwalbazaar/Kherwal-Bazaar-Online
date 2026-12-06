@@ -110,7 +110,10 @@ type AppContextValue = {
   toggleWishlist: (product: Product) => void
   isWishlisted: (slug: string) => boolean
   profile: UserProfile
-  updateProfile: (next: Partial<UserProfile>) => void
+  updateProfile: (
+    next: Partial<UserProfile>
+  ) => Promise<{ ok: boolean; error?: string }>
+  syncProfileNow: () => Promise<{ ok: boolean; error?: string }>
   authSession: AuthSession | null
   isAuthenticated: boolean
   supabaseVerified: boolean
@@ -471,81 +474,91 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } catch {}
   }, [notificationPrefs, hydrated])
 
-  useEffect(() => {
-    if (!hydrated || !authSession?.isAuthenticated) {
-      if (!authSession?.isAuthenticated) {
-        lastSyncedProfileKeyRef.current = ""
+  const syncProfilePayload = useCallback(
+    async (
+      targetProfile: UserProfile,
+      targetSession: AuthSession | null,
+      options?: { force?: boolean }
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!targetSession?.isAuthenticated) {
+        return { ok: true }
       }
-      return
-    }
 
-    const cleanName = (profile.name || authSession.name || "").trim()
-    const cleanPhone = (profile.phone || authSession.phone || "").trim()
-    const cleanEmail = (profile.email || authSession.email || "").trim()
-    const cleanUid = (profile.uid || authSession.uid || "").trim()
-    const cleanPhoto = (profile.photoUrl || authSession.photoUrl || "").trim()
-    const cleanProvider =
-      profile.authProvider && profile.authProvider !== "guest"
-        ? profile.authProvider
-        : authSession.provider
-    const cleanAddress = (profile.address || "").trim()
+      const cleanName = (targetProfile.name || targetSession.name || "").trim()
+      const cleanPhone = (targetProfile.phone || targetSession.phone || "").trim()
+      const cleanEmail = (targetProfile.email || targetSession.email || "").trim()
+      const cleanUid = (targetProfile.uid || targetSession.uid || "").trim()
+      const cleanPhoto = (targetProfile.photoUrl || targetSession.photoUrl || "").trim()
+      const cleanProvider =
+        targetProfile.authProvider && targetProfile.authProvider !== "guest"
+          ? targetProfile.authProvider
+          : targetSession.provider
+      const cleanAddress = (targetProfile.address || "").trim()
 
-    if (!cleanUid && !cleanPhone && !cleanEmail && (!cleanName || cleanName === "Kherwal Guest")) {
-      return
-    }
+      if (
+        !cleanUid &&
+        !cleanPhone &&
+        !cleanEmail &&
+        (!cleanName || cleanName === "Kherwal Guest")
+      ) {
+        return { ok: false, error: "Profile identity is required to save." }
+      }
 
-    const fingerprint = JSON.stringify({
-      uid: cleanUid,
-      name: cleanName,
-      phone: cleanPhone,
-      email: cleanEmail,
-      photoUrl: cleanPhoto,
-      authProvider: cleanProvider,
-      address: cleanAddress,
-      structuredAddress: profile.structuredAddress ?? null,
-      savedAddresses,
-      garmentSizes,
-      refundPreference,
-      appLanguage,
-      notificationPrefs,
-    })
+      const fingerprint = JSON.stringify({
+        uid: cleanUid,
+        name: cleanName,
+        phone: cleanPhone,
+        email: cleanEmail,
+        photoUrl: cleanPhoto,
+        authProvider: cleanProvider,
+        address: cleanAddress,
+        structuredAddress: targetProfile.structuredAddress ?? null,
+        savedAddresses,
+        garmentSizes,
+        refundPreference,
+        appLanguage,
+        notificationPrefs,
+      })
 
-    if (lastSyncedProfileKeyRef.current === fingerprint) return
-    lastSyncedProfileKeyRef.current = fingerprint
-    setSupabaseVerified(false)
-    const allowClearAddresses = clearAddressesRef.current
+      if (!options?.force && lastSyncedProfileKeyRef.current === fingerprint) {
+        return { ok: true }
+      }
+      lastSyncedProfileKeyRef.current = fingerprint
+      setSupabaseVerified(false)
+      const allowClearAddresses = clearAddressesRef.current
 
-    const payload = {
-      uid: cleanUid || undefined,
-      name: cleanName || "Kherwal Member",
-      phone: cleanPhone,
-      email: cleanEmail || undefined,
-      photoUrl: cleanPhoto || undefined,
-      authProvider: cleanProvider,
-      address: cleanAddress,
-      structuredAddress: profile.structuredAddress,
-      savedAddresses,
-      clearAddresses: allowClearAddresses,
-      garmentSizes,
-      refundPreference,
-      appLanguage,
-      notificationPrefs,
-    }
+      const payload = {
+        uid: cleanUid || undefined,
+        name: cleanName || "Kherwal Member",
+        phone: cleanPhone,
+        email: cleanEmail || undefined,
+        photoUrl: cleanPhoto || undefined,
+        authProvider: cleanProvider,
+        address: cleanAddress,
+        structuredAddress: targetProfile.structuredAddress,
+        savedAddresses,
+        clearAddresses: allowClearAddresses,
+        garmentSizes,
+        refundPreference,
+        appLanguage,
+        notificationPrefs,
+      }
 
-    const digits = cleanPhone.replace(/\D/g, "")
-    const phone10 = digits.length >= 10 ? digits.slice(-10) : digits
-    const customerKey =
-      phone10 ||
-      (cleanEmail
-        ? cleanEmail.toLowerCase().replace(/[.#$\[\]/]/g, "_").slice(0, 120)
-        : "") ||
-      cleanUid ||
-      cleanName.toLowerCase().replace(/[^a-z0-9]+/g, "_")
+      const digits = cleanPhone.replace(/\D/g, "")
+      const phone10 = digits.length >= 10 ? digits.slice(-10) : digits
+      const customerKey =
+        phone10 ||
+        (cleanEmail
+          ? cleanEmail.toLowerCase().replace(/[.#$\[\]/]/g, "_").slice(0, 120)
+          : "") ||
+        cleanUid ||
+        cleanName.toLowerCase().replace(/[^a-z0-9]+/g, "_")
 
-    void (async () => {
       let apiOk = false
       let apiSbOk = false
       let sbOk = false
+      let lastError: string | undefined
+
       try {
         const res = await fetch("/api/customers", {
           method: "POST",
@@ -554,6 +567,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         })
         if (!res.ok) {
           const errBody = await res.text().catch(() => "")
+          lastError = `Failed to save profile (HTTP ${res.status})`
           console.error(
             `[ProfileSync] POST /api/customers failed (HTTP ${res.status}):`,
             errBody
@@ -563,9 +577,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           const json = await res.json().catch(() => null)
           if (json?.supabaseOk === true) {
             apiSbOk = true
+          } else if (json?.supabaseError) {
+            lastError = String(json.supabaseError)
           }
         }
       } catch (err) {
+        lastError = "Network error while saving profile."
         console.error("[ProfileSync] Network error calling /api/customers:", err)
       }
 
@@ -579,7 +596,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           photo_url: cleanPhoto || null,
           auth_provider: cleanProvider,
           address: cleanAddress,
-          structured_address: profile.structuredAddress ?? null,
+          structured_address: targetProfile.structuredAddress ?? null,
           ...(savedAddresses.length > 0 || allowClearAddresses
             ? { saved_addresses: savedAddresses }
             : {}),
@@ -589,6 +606,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           notification_prefs: notificationPrefs,
         })
         if (!sbRes.ok) {
+          lastError = sbRes.error || lastError
           console.error(
             "[ProfileSync] Direct Supabase online_customers upsert failed:",
             sbRes.error
@@ -603,43 +621,41 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         )
       }
 
+      void syncFirebaseCustomerProfile(payload)
+
       if (lastSyncedProfileKeyRef.current === fingerprint) {
         if (sbOk || apiSbOk) {
           clearAddressesRef.current = false
           setSupabaseVerified(true)
-        } else {
-          setSupabaseVerified(false)
-          if (!apiOk) {
-            // Allow retry if both paths failed
-            lastSyncedProfileKeyRef.current = ""
-          }
+          return { ok: true }
+        }
+        setSupabaseVerified(false)
+        lastSyncedProfileKeyRef.current = ""
+        return {
+          ok: false,
+          error: lastError || "Could not save profile to Supabase database.",
         }
       }
-    })()
 
-    void syncFirebaseCustomerProfile(payload)
+      return { ok: sbOk || apiSbOk, error: lastError }
+    },
+    [savedAddresses, garmentSizes, refundPreference, appLanguage, notificationPrefs]
+  )
+
+  useEffect(() => {
+    if (!hydrated || !authSession?.isAuthenticated) {
+      if (!authSession?.isAuthenticated) {
+        lastSyncedProfileKeyRef.current = ""
+      }
+      return
+    }
+
+    void syncProfilePayload(profile, authSession)
   }, [
     hydrated,
-    authSession?.isAuthenticated,
-    authSession?.provider,
-    authSession?.uid,
-    authSession?.name,
-    authSession?.phone,
-    authSession?.email,
-    authSession?.photoUrl,
-    profile.uid,
-    profile.name,
-    profile.phone,
-    profile.email,
-    profile.photoUrl,
-    profile.authProvider,
-    profile.address,
-    profile.structuredAddress,
-    savedAddresses,
-    garmentSizes,
-    refundPreference,
-    appLanguage,
-    notificationPrefs,
+    authSession,
+    profile,
+    syncProfilePayload,
   ])
 
   useEffect(() => {
@@ -679,14 +695,54 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         phone: sbUser.phone,
       }).then((remote) => {
         if (!remote) return
-        if (remote.phone || remote.address || remote.structured_address) {
+        const remoteName = remote.name?.trim()
+        const validRemoteName =
+          remoteName &&
+          remoteName !== "Kherwal Guest" &&
+          remoteName !== "Kherwal Member"
+            ? remoteName
+            : undefined
+        if (
+          validRemoteName ||
+          remote.phone ||
+          remote.email ||
+          remote.photo_url ||
+          remote.address ||
+          remote.structured_address
+        ) {
           setProfile((prev) => ({
             ...prev,
+            name:
+              validRemoteName &&
+              (prev.name === "Kherwal Guest" || prev.name === sbUser.name || !prev.name)
+                ? validRemoteName
+                : prev.name,
             phone: prev.phone || remote.phone || "",
+            email: prev.email || remote.email || undefined,
+            photoUrl: prev.photoUrl || remote.photo_url || undefined,
             address: prev.address || remote.address || "",
             structuredAddress:
               prev.structuredAddress || remote.structured_address || undefined,
           }))
+          if (validRemoteName || remote.phone || remote.email) {
+            setAuthSession((curr) =>
+              curr?.isAuthenticated
+                ? {
+                    ...curr,
+                    name:
+                      validRemoteName &&
+                      (curr.name === "Kherwal Guest" ||
+                        curr.name === sbUser.name ||
+                        !curr.name)
+                        ? validRemoteName
+                        : curr.name,
+                    phone: curr.phone || remote.phone || "",
+                    email: curr.email || remote.email || undefined,
+                    photoUrl: curr.photoUrl || remote.photo_url || undefined,
+                  }
+                : curr
+            )
+          }
         }
         if (Array.isArray(remote.saved_addresses) && remote.saved_addresses.length > 0) {
           setSavedAddresses((prev) =>
@@ -798,10 +854,31 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         phone: nextPhone,
       }).then((remote) => {
         if (!remote) return
-        if (remote.phone || remote.address || remote.structured_address) {
+        const remoteName = remote.name?.trim()
+        const validRemoteName =
+          remoteName &&
+          remoteName !== "Kherwal Guest" &&
+          remoteName !== "Kherwal Member"
+            ? remoteName
+            : undefined
+        if (
+          validRemoteName ||
+          remote.phone ||
+          remote.email ||
+          remote.photo_url ||
+          remote.address ||
+          remote.structured_address
+        ) {
           setProfile((prev) => ({
             ...prev,
+            name:
+              validRemoteName &&
+              (prev.name === "Kherwal Guest" || prev.name === nextName || !prev.name)
+                ? validRemoteName
+                : prev.name,
             phone: prev.phone || remote.phone || "",
+            email: prev.email || remote.email || undefined,
+            photoUrl: prev.photoUrl || remote.photo_url || undefined,
             address: prev.address || remote.address || "",
             structuredAddress:
               prev.structuredAddress || remote.structured_address || undefined,
@@ -998,22 +1075,28 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const isWishlisted = (slug: string) =>
     wishlist.some((p) => p.slug === slug)
 
-  const updateProfile = (next: Partial<UserProfile>) => {
+  const updateProfile = async (
+    next: Partial<UserProfile>
+  ): Promise<{ ok: boolean; error?: string }> => {
     const updated = { ...profile, ...next }
     setProfile(updated)
     if (authSession?.isAuthenticated) {
-      setAuthSession((curr) =>
-        curr?.isAuthenticated
-          ? {
-              ...curr,
-              name: updated.name,
-              phone: updated.phone,
-              email: updated.email,
-            }
-          : curr
-      )
+      const nextSession: AuthSession = {
+        ...authSession,
+        name: updated.name,
+        phone: updated.phone,
+        email: updated.email,
+      }
+      setAuthSession(nextSession)
+      return syncProfilePayload(updated, nextSession, { force: true })
     }
+    return { ok: true }
   }
+
+  const syncProfileNow = useCallback(async () => {
+    if (!authSession?.isAuthenticated) return { ok: true }
+    return syncProfilePayload(profile, authSession, { force: true })
+  }, [authSession, profile, syncProfilePayload])
 
   const signInAccount = (input: {
     provider: "phone" | "google"
@@ -1204,6 +1287,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         isWishlisted,
         profile,
         updateProfile,
+        syncProfileNow,
         authSession,
         isAuthenticated: Boolean(authSession?.isAuthenticated),
         supabaseVerified,
