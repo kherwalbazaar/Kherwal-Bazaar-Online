@@ -200,7 +200,36 @@ export async function syncCustomerProfileToExternalDbs(
           "phone_or_key",
           extendedRow
         )
-        if (ext.ok) return { ok: true }
+        if (ext.ok) {
+          // Keep duplicate rows sharing the same uid/email updated with the latest name & contact info
+          const sb = getSupabaseConfig()
+          const patchBody = JSON.stringify({
+            name: record.name,
+            phone: record.phone || "",
+            email: record.email || null,
+            photo_url: record.photoUrl || null,
+            address: record.address || "",
+            updated_at: record.updatedAt,
+          })
+          const patchHeaders = {
+            "Content-Type": "application/json",
+            apikey: sb.key,
+            Authorization: `Bearer ${sb.key}`,
+            Prefer: "return=minimal",
+          }
+          if (record.uid) {
+            await fetch(
+              `${sb.url}/rest/v1/online_customers?uid=eq.${encodeURIComponent(record.uid)}&phone_or_key=neq.${encodeURIComponent(record.key)}`,
+              { method: "PATCH", headers: patchHeaders, body: patchBody }
+            ).catch(() => {})
+          } else if (record.email) {
+            await fetch(
+              `${sb.url}/rest/v1/online_customers?email=eq.${encodeURIComponent(record.email)}&phone_or_key=neq.${encodeURIComponent(record.key)}`,
+              { method: "PATCH", headers: patchHeaders, body: patchBody }
+            ).catch(() => {})
+          }
+          return { ok: true }
+        }
 
         // Retry with full profile & delivery address columns even if wallet columns aren't migrated yet
         if (

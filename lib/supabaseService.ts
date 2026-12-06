@@ -340,6 +340,29 @@ export async function upsertSupabaseCustomer(
       .maybeSingle()
 
     if (!error) {
+      // Keep any duplicate rows for the same uid or email in sync so older keys never show a stale name
+      const syncFields = {
+        name: cleanName,
+        phone: payload.phone || "",
+        email: coreExtended.email,
+        photo_url: coreExtended.photo_url,
+        address: coreExtended.address,
+        structured_address: coreExtended.structured_address,
+        updated_at: coreExtended.updated_at,
+      }
+      if (payload.uid) {
+        await supabase
+          .from("online_customers")
+          .update(syncFields)
+          .eq("uid", payload.uid)
+          .neq("phone_or_key", cleanKey)
+      } else if (coreExtended.email) {
+        await supabase
+          .from("online_customers")
+          .update(syncFields)
+          .eq("email", coreExtended.email)
+          .neq("phone_or_key", cleanKey)
+      }
       return {
         ok: true,
         fullSynced: true,
