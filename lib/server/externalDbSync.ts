@@ -1,6 +1,7 @@
 import type {
   PaymentAndChargeSettings,
 } from "@/lib/pricing"
+import { normalizeGuestName } from "@/lib/constants"
 import type {
   OnlineCustomerProfileRecord,
   PaymentTransactionRecord,
@@ -48,10 +49,6 @@ export function sanitizeFirebaseKey(raw: string): string {
     .trim()
     .replace(/[.#$\[\]/]/g, "_")
     .slice(0, 120)
-}
-
-function sanitizeCustomerKey(raw: string): string {
-  return sanitizeFirebaseKey(raw).toLowerCase()
 }
 
 function newerIso(a?: string | null, b?: string | null): number {
@@ -178,7 +175,7 @@ function mapSupabaseCustomerRow(
   return {
     key: String(r.phone_or_key || fallbackKey || ""),
     uid: r.uid ? String(r.uid) : undefined,
-    name: String(r.name || "Kherwal Member"),
+    name: normalizeGuestName(String(r.name || "Kherwal Member")),
     phone: String(r.phone || ""),
     email: r.email ? String(r.email) : undefined,
     photoUrl: r.photo_url ? String(r.photo_url) : undefined,
@@ -224,28 +221,13 @@ function mapSupabaseCustomerRow(
 }
 
 // =============================================================================
-// Customer Profiles -> Firebase online/customers + Supabase online_customers
+// Customer Profiles -> Supabase online_customers only (no Firebase mirror)
 // =============================================================================
 
 export async function syncCustomerProfileToExternalDbs(
   record: OnlineCustomerProfileRecord
 ): Promise<{ supabaseOk: boolean; supabaseError?: string }> {
-  const rtdbUrl = getRtdbUrl()
-  const safeKey = sanitizeCustomerKey(record.key)
-
-  const [, sbResult] = await Promise.all([
-    fetchJsonWithTimeout(
-      `${rtdbUrl}/online/customers/${encodeURIComponent(safeKey)}.json`,
-      {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(record),
-      }
-    ).catch((err) => {
-      console.error("[Firebase RTDB] Customer sync failed:", err)
-      return { ok: false, data: null }
-    }),
-    (async (): Promise<{ ok: boolean; error?: string }> => {
+  const sbResult = await (async (): Promise<{ ok: boolean; error?: string }> => {
       try {
         const baseRow = {
           phone_or_key: record.key,
@@ -345,8 +327,7 @@ export async function syncCustomerProfileToExternalDbs(
           error: err instanceof Error ? err.message : "Unknown error",
         }
       }
-    })(),
-  ])
+  })()
 
   return {
     supabaseOk: sbResult.ok,
@@ -394,24 +375,6 @@ export async function pullCustomerProfileFromExternalDbs(identity: {
     }
   }
 
-  // Fallback check Firebase RTDB online/customers
-  const rtdbUrl = getRtdbUrl()
-  const rtdbKeys = [
-    cleanKey,
-    cleanPhone,
-    cleanEmail ? sanitizeCustomerKey(cleanEmail) : "",
-    cleanUid ? sanitizeCustomerKey(cleanUid) : "",
-  ].filter(Boolean)
-
-  for (const k of rtdbKeys) {
-    const fb = await fetchJsonWithTimeout<OnlineCustomerProfileRecord>(
-      `${rtdbUrl}/online/customers/${encodeURIComponent(k)}.json`
-    )
-    if (fb.ok && fb.data && (fb.data.walletBalance || fb.data.name)) {
-      return fb.data
-    }
-  }
-
   return null
 }
 
@@ -446,7 +409,7 @@ function mergeCustomerRecords(
     key: primary.key || secondary.key,
     uid: primary.uid || secondary.uid,
     name:
-      primary.name && primary.name !== "Kherwal Guest"
+      primary.name && primary.name !== "Guest User"
         ? primary.name
         : secondary.name || primary.name,
     phone: primary.phone || secondary.phone || "",
@@ -501,7 +464,6 @@ export async function pullCustomerProfilesFromExternalDbs(
   supabaseOk: boolean
   supabaseError?: string
 }> {
-  const rtdbUrl = getRtdbUrl()
   const customerMap = new Map<string, OnlineCustomerProfileRecord>()
   for (const c of localCustomers) {
     if (c?.key) customerMap.set(c.key, c)
@@ -509,36 +471,9 @@ export async function pullCustomerProfilesFromExternalDbs(
 
   let changed = false
 
-  const [fbRes, sbRes] = await Promise.all([
-    fetchJsonWithTimeout<Record<string, OnlineCustomerProfileRecord>>(
-      `${rtdbUrl}/online/customers.json`
-    ),
-    supabaseSelectWithStatus<Record<string, unknown>>(
-      "online_customers?select=*&order=updated_at.desc"
-    ),
-  ])
-
-  if (fbRes.ok && fbRes.data && typeof fbRes.data === "object") {
-    for (const [k, remote] of Object.entries(fbRes.data)) {
-      if (!remote || typeof remote !== "object") continue
-      const key = String(remote.key || k || "").trim()
-      if (!key) continue
-      const normalized: OnlineCustomerProfileRecord = {
-        ...remote,
-        key,
-        name: String(remote.name || "Kherwal Member"),
-        phone: String(remote.phone || ""),
-        address: String(remote.address || ""),
-        createdAt: remote.createdAt || new Date().toISOString(),
-        updatedAt: remote.updatedAt || remote.createdAt || new Date().toISOString(),
-      }
-      const existing = customerMap.get(key)
-      if (!existing || newerIso(normalized.updatedAt, existing.updatedAt) > 0) {
-        customerMap.set(key, mergeCustomerRecords(existing, normalized))
-        changed = true
-      }
-    }
-  }
+  const sbRes = await supabaseSelectWithStatus<Record<string, unknown>>(
+    "online_customers?select=*&order=updated_at.desc"
+  )
 
   if (sbRes.ok && Array.isArray(sbRes.data)) {
     for (const row of sbRes.data) {

@@ -180,6 +180,9 @@ export async function signInWithSupabaseGoogle(redirectPath = "/"): Promise<void
     options: {
       ...(redirectTo ? { redirectTo } : {}),
       skipBrowserRedirect: true,
+      // Always show Google's account chooser so the customer can pick which
+      // Gmail account to continue with, even if only one is signed in.
+      queryParams: { prompt: "select_account" },
     },
   })
   if (error) {

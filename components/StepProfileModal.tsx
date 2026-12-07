@@ -6,8 +6,8 @@ import {
   ArrowRight,
   Check,
   Loader2,
+  Lock,
   MapPin,
-  Ruler,
   User,
   X,
 } from "lucide-react"
@@ -16,10 +16,8 @@ import { supabase, signInWithSupabaseGoogle } from "@/lib/supabaseClient"
 import { persistCustomerProfile } from "@/lib/supabaseService"
 import type { StructuredAddress } from "@/lib/address"
 
-const STEP_LABELS = ["Account", "Address", "Preferences"] as const
+const STEP_LABELS = ["Account", "Address", "Review"] as const
 const ADDRESS_TAGS = ["Home", "Shop/Office", "Other"] as const
-const TOP_SIZE_OPTIONS = ["XS", "S", "M", "L", "XL", "XXL", "3XL"]
-const BOTTOM_SIZE_OPTIONS = ["28", "30", "32", "34", "36", "38", "40"]
 
 function GoogleBadgeIcon() {
   return (
@@ -58,9 +56,14 @@ export default function StepProfileModal() {
     completeProfileGate,
     signInAccount,
     addSavedAddress,
-    updateGarmentSizes,
     syncProfileNow,
+    customerAuthSettings,
+    authSettingsLoaded,
   } = useApp()
+
+  const phoneEnabled = customerAuthSettings.phoneOtpEnabled
+  const googleEnabled = customerAuthSettings.googleSignInEnabled
+  const bothDisabled = authSettingsLoaded && !phoneEnabled && !googleEnabled
 
   const [step, setStep] = useState<1 | 2 | 3>(1)
   const [error, setError] = useState<string | null>(null)
@@ -85,15 +88,11 @@ export default function StepProfileModal() {
   const [stateName, setStateName] = useState("Odisha")
   const [pinCode, setPinCode] = useState("")
 
-  // Step 3: Preferences
-  const [topSize, setTopSize] = useState("")
-  const [bottomSize, setBottomSize] = useState("")
-
   useEffect(() => {
     if (!profileGateOpen) return
     setStep(1)
     setError(null)
-    setFullName(profile.name === "Kherwal Guest" ? "" : profile.name)
+    setFullName(profile.name === "Guest User" ? "" : profile.name)
     setMobile(profile.phone || "")
     setEmail(profile.email || "")
     setAuthUid(profile.uid)
@@ -106,9 +105,7 @@ export default function StepProfileModal() {
     setDistrict(profile.structuredAddress?.districtName || "Mayurbhanj")
     setStateName(profile.structuredAddress?.stateName || "Odisha")
     setPinCode(profile.structuredAddress?.pinCode || "")
-    setTopSize(garmentSizes.topShirt || "")
-    setBottomSize(garmentSizes.bottomTrouser || "")
-  }, [profileGateOpen, profile, garmentSizes])
+  }, [profileGateOpen, profile])
 
   useEffect(() => {
     if (!profileGateOpen || !supabase) return
@@ -148,6 +145,10 @@ export default function StepProfileModal() {
 
   const handleGoogleAutofill = async () => {
     setError(null)
+    if (!googleEnabled) {
+      setError("Google Sign-In is currently disabled by the store administrator.")
+      return
+    }
     if (!supabase) {
       setError("Supabase is not configured.")
       return
@@ -172,6 +173,14 @@ export default function StepProfileModal() {
   const handleStep1Next = (e: React.FormEvent) => {
     e.preventDefault()
     setError(null)
+    if (bothDisabled) {
+      setError("Customer login and registration are currently disabled.")
+      return
+    }
+    if (!phoneEnabled && !authUid) {
+      setError("Please sign in with Google to continue.")
+      return
+    }
     if (!fullName.trim()) {
       setError("Please enter your full name.")
       return
@@ -220,6 +229,10 @@ export default function StepProfileModal() {
 
   const handleFinish = async () => {
     if (saving) return
+    if (bothDisabled) {
+      setError("Customer login and registration are currently disabled.")
+      return
+    }
     setError(null)
     setSaving(true)
 
@@ -292,19 +305,6 @@ export default function StepProfileModal() {
         ...savedAddresses.map((a) => ({ ...a, isDefault: false })),
       ]
 
-      const nextGarmentSizes = {
-        ...garmentSizes,
-        ...(topSize ? { topShirt: topSize } : {}),
-        ...(bottomSize ? { bottomTrouser: bottomSize } : {}),
-      }
-
-      if (topSize || bottomSize) {
-        updateGarmentSizes({
-          topShirt: topSize,
-          bottomTrouser: bottomSize,
-        })
-      }
-
       const result = await persistCustomerProfile({
         key: cleanPhone,
         uid: authUid,
@@ -316,7 +316,7 @@ export default function StepProfileModal() {
         address: formattedAddress,
         structuredAddress,
         savedAddresses: nextSavedAddresses,
-        garmentSizes: nextGarmentSizes,
+        garmentSizes,
         refundPreference,
         appLanguage,
         notificationPrefs,
@@ -387,98 +387,140 @@ export default function StepProfileModal() {
         </div>
 
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
-          {step === 1 && (
-            <form onSubmit={handleStep1Next} className="space-y-3">
+          {!authSettingsLoaded ? (
+            <div className="py-10 flex flex-col items-center justify-center gap-2 text-xs text-[#6B7280]">
+              <Loader2 className="w-5 h-5 animate-spin text-[#173B65]" />
+              <span>Loading authentication options...</span>
+            </div>
+          ) : bothDisabled ? (
+            <div className="space-y-4 py-4 text-center">
+              <div className="mx-auto w-12 h-12 rounded-full bg-amber-100 text-amber-700 flex items-center justify-center">
+                <Lock className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-sm font-bold text-[#252B35]">
+                  Customer Login &amp; Registration Disabled
+                </h3>
+                <p className="text-xs text-[#6B7280] leading-relaxed">
+                  Customer login and new account registration are currently disabled by the store administrator.
+                </p>
+              </div>
               <button
                 type="button"
-                onClick={handleGoogleAutofill}
-                disabled={googleBusy}
-                className="w-full h-11 rounded-xl border border-[#E5E7EB] bg-white hover:bg-[#F3F6F9] text-[#252B35] font-semibold text-xs flex items-center justify-center gap-2 transition disabled:opacity-60"
+                onClick={closeProfileGate}
+                className="w-full h-11 rounded-xl bg-[#173B65] hover:bg-[#122E50] text-white font-bold text-xs transition"
               >
-                {googleBusy ? (
-                  <Loader2 className="w-4 h-4 animate-spin text-[#173B65]" />
-                ) : (
-                  <GoogleBadgeIcon />
-                )}
-                <span>Continue with Google</span>
+                Close
               </button>
+            </div>
+          ) : (
+          <>
+          {step === 1 && (
+            <form onSubmit={handleStep1Next} className="space-y-3">
+              {googleEnabled && (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleGoogleAutofill}
+                    disabled={googleBusy}
+                    className="w-full h-11 rounded-xl border border-[#E5E7EB] bg-white hover:bg-[#F3F6F9] text-[#252B35] font-semibold text-xs flex items-center justify-center gap-2 transition disabled:opacity-60"
+                  >
+                    {googleBusy ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-[#173B65]" />
+                    ) : (
+                      <GoogleBadgeIcon />
+                    )}
+                    <span>Continue with Google</span>
+                  </button>
 
-              <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-[#6B7280]">
-                <span className="h-px flex-1 bg-[#E5E7EB]" />
-                <span>or enter your details</span>
-                <span className="h-px flex-1 bg-[#E5E7EB]" />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="step-full-name"
-                  className="block text-[11px] font-semibold text-[#252B35] mb-1"
-                >
-                  Full Name <span className="text-red-500">*</span>
-                </label>
-                <input
-                  id="step-full-name"
-                  type="text"
-                  value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
-                  placeholder="Enter your full name"
-                  className="w-full px-3 py-2.5 rounded-xl border border-[#E5E7EB] bg-[#F3F6F9] text-xs text-[#252B35] focus:bg-white focus:border-[#173B65] outline-none"
-                  required
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="step-mobile"
-                  className="block text-[11px] font-semibold text-[#252B35] mb-1"
-                >
-                  Mobile Number (10 digits) <span className="text-red-500">*</span>
-                </label>
-                <input
-                  id="step-mobile"
-                  type="tel"
-                  inputMode="numeric"
-                  maxLength={10}
-                  value={mobile}
-                  onChange={(e) =>
-                    setMobile(e.target.value.replace(/\D/g, "").slice(0, 10))
-                  }
-                  placeholder="10-digit mobile number"
-                  className="w-full px-3 py-2.5 rounded-xl border border-[#E5E7EB] bg-[#F3F6F9] text-xs text-[#252B35] focus:bg-white focus:border-[#173B65] outline-none"
-                  required
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="step-email"
-                  className="block text-[11px] font-semibold text-[#252B35] mb-1"
-                >
-                  Email <span className="text-[#6B7280] font-normal">(optional)</span>
-                </label>
-                <input
-                  id="step-email"
-                  type="email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="you@example.com"
-                  className="w-full px-3 py-2.5 rounded-xl border border-[#E5E7EB] bg-[#F3F6F9] text-xs text-[#252B35] focus:bg-white focus:border-[#173B65] outline-none"
-                />
-              </div>
-
-              {error && (
-                <div className="rounded-xl bg-red-50 border border-red-200 px-3 py-2 text-xs font-medium text-red-700">
-                  {error}
-                </div>
+                  {phoneEnabled && (
+                    <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-[#6B7280]">
+                      <span className="h-px flex-1 bg-[#E5E7EB]" />
+                      <span>or enter your details</span>
+                      <span className="h-px flex-1 bg-[#E5E7EB]" />
+                    </div>
+                  )}
+                </>
               )}
 
-              <button
-                type="submit"
-                className="w-full h-11 rounded-xl bg-[#173B65] hover:bg-[#122E50] text-white font-bold text-xs flex items-center justify-center gap-1.5 transition"
-              >
-                <span>Next: Delivery Address</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
+              {!phoneEnabled && googleEnabled && !authUid ? (
+                <p className="rounded-xl bg-[#F3F6F9] border border-[#E5E7EB] px-3 py-2.5 text-[11px] text-[#6B7280] text-center leading-relaxed">
+                  Only Google Sign-In is currently enabled. Tap &ldquo;Continue with Google&rdquo; above to create or access your profile.
+                </p>
+              ) : (
+                <>
+                  <div>
+                    <label
+                      htmlFor="step-full-name"
+                      className="block text-[11px] font-semibold text-[#252B35] mb-1"
+                    >
+                      Full Name <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      id="step-full-name"
+                      type="text"
+                      value={fullName}
+                      onChange={(e) => setFullName(e.target.value)}
+                      placeholder="Enter your full name"
+                      className="w-full px-3 py-2.5 rounded-xl border border-[#E5E7EB] bg-[#F3F6F9] text-xs text-[#252B35] focus:bg-white focus:border-[#173B65] outline-none"
+                      required
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="step-mobile"
+                      className="block text-[11px] font-semibold text-[#252B35] mb-1"
+                    >
+                      Mobile Number (10 digits) <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      id="step-mobile"
+                      type="tel"
+                      inputMode="numeric"
+                      maxLength={10}
+                      value={mobile}
+                      onChange={(e) =>
+                        setMobile(e.target.value.replace(/\D/g, "").slice(0, 10))
+                      }
+                      placeholder="10-digit mobile number"
+                      className="w-full px-3 py-2.5 rounded-xl border border-[#E5E7EB] bg-[#F3F6F9] text-xs text-[#252B35] focus:bg-white focus:border-[#173B65] outline-none"
+                      required
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="step-email"
+                      className="block text-[11px] font-semibold text-[#252B35] mb-1"
+                    >
+                      Email <span className="text-[#6B7280] font-normal">(optional)</span>
+                    </label>
+                    <input
+                      id="step-email"
+                      type="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="you@example.com"
+                      className="w-full px-3 py-2.5 rounded-xl border border-[#E5E7EB] bg-[#F3F6F9] text-xs text-[#252B35] focus:bg-white focus:border-[#173B65] outline-none"
+                    />
+                  </div>
+
+                  {error && (
+                    <div className="rounded-xl bg-red-50 border border-red-200 px-3 py-2 text-xs font-medium text-red-700">
+                      {error}
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    className="w-full h-11 rounded-xl bg-[#173B65] hover:bg-[#122E50] text-white font-bold text-xs flex items-center justify-center gap-1.5 transition"
+                  >
+                    <span>Next: Delivery Address</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                </>
+              )}
             </form>
           )}
 
@@ -651,7 +693,7 @@ export default function StepProfileModal() {
                   type="submit"
                   className="flex-1 h-11 rounded-xl bg-[#173B65] hover:bg-[#122E50] text-white font-bold text-xs flex items-center justify-center gap-1.5 transition"
                 >
-                  <span>Next: Preferences</span>
+                  <span>Next: Review</span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
               </div>
@@ -660,61 +702,6 @@ export default function StepProfileModal() {
 
           {step === 3 && (
             <div className="space-y-4">
-              <div className="space-y-3">
-                <div className="flex items-center gap-1.5 text-xs font-bold text-[#173B65]">
-                  <Ruler className="w-4 h-4" />
-                  <span>Garment Size Preferences (Optional)</span>
-                </div>
-
-                <div>
-                  <span className="block text-[11px] font-semibold text-[#252B35] mb-1.5">
-                    Shirt / Top Size
-                  </span>
-                  <div className="flex flex-wrap gap-1.5">
-                    {TOP_SIZE_OPTIONS.map((size) => (
-                      <button
-                        key={size}
-                        type="button"
-                        onClick={() =>
-                          setTopSize((curr) => (curr === size ? "" : size))
-                        }
-                        className={`px-3 py-1.5 rounded-lg border text-xs font-semibold transition ${
-                          topSize === size
-                            ? "bg-[#173B65] text-white border-[#173B65]"
-                            : "bg-[#F3F6F9] text-[#252B35] border-[#E5E7EB]"
-                        }`}
-                      >
-                        {size}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div>
-                  <span className="block text-[11px] font-semibold text-[#252B35] mb-1.5">
-                    Trouser / Bottom Size
-                  </span>
-                  <div className="flex flex-wrap gap-1.5">
-                    {BOTTOM_SIZE_OPTIONS.map((size) => (
-                      <button
-                        key={size}
-                        type="button"
-                        onClick={() =>
-                          setBottomSize((curr) => (curr === size ? "" : size))
-                        }
-                        className={`px-3 py-1.5 rounded-lg border text-xs font-semibold transition ${
-                          bottomSize === size
-                            ? "bg-[#173B65] text-white border-[#173B65]"
-                            : "bg-[#F3F6F9] text-[#252B35] border-[#E5E7EB]"
-                        }`}
-                      >
-                        {size}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
               <div className="rounded-2xl bg-[#F3F6F9] border border-[#E5E7EB] p-3.5 space-y-2 text-xs">
                 <p className="font-bold text-[#173B65] flex items-center gap-1.5">
                   <User className="w-3.5 h-3.5" />
@@ -771,6 +758,8 @@ export default function StepProfileModal() {
                 </button>
               </div>
             </div>
+          )}
+          </>
           )}
         </div>
       </div>

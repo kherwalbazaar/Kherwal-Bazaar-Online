@@ -2,7 +2,7 @@
 
 import { useState } from "react"
 import { usePathname, useRouter } from "next/navigation"
-import { ArrowRight, CheckCircle2, Loader2, ShieldCheck, Store } from "lucide-react"
+import { ArrowRight, CheckCircle2, Loader2, ShieldCheck, Smartphone, Store } from "lucide-react"
 import { useApp } from "./AppProvider"
 import {
   getFirebaseUserPhotoUrl,
@@ -40,13 +40,26 @@ function GoogleMark() {
 export default function OnboardingAuthGate() {
   const pathname = usePathname()
   const router = useRouter()
-  const { hydrated, isAuthenticated, onboardingSeen, markOnboardingSeen, signInAccount } =
-    useApp()
+  const {
+    hydrated,
+    isAuthenticated,
+    onboardingSeen,
+    markOnboardingSeen,
+    signInAccount,
+    customerAuthSettings,
+    authSettingsLoaded,
+    setAuthDialogOpen,
+  } = useApp()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  const phoneEnabled = customerAuthSettings.phoneOtpEnabled
+  const googleEnabled = customerAuthSettings.googleSignInEnabled
+  const bothDisabled = !phoneEnabled && !googleEnabled
+
   if (
     !hydrated ||
+    !authSettingsLoaded ||
     isAuthenticated ||
     onboardingSeen ||
     pathname?.startsWith("/admin") ||
@@ -57,6 +70,10 @@ export default function OnboardingAuthGate() {
 
   const handleGoogleSignIn = async () => {
     setError(null)
+    if (!googleEnabled) {
+      setError("Google Sign-In is currently disabled by the store administrator.")
+      return
+    }
     const supabaseReady = isSupabaseConfigured()
     const firebaseReady = isFirebaseAuthConfigured()
 
@@ -144,7 +161,7 @@ export default function OnboardingAuthGate() {
             </p>
             <p className="flex items-center gap-2">
               <ShieldCheck className="h-4 w-4 text-[#34D399] shrink-0" />
-              <span>Browse freely anytime as Kherwal Guest</span>
+              <span>Browse freely anytime as Guest User</span>
             </p>
           </div>
         </div>
@@ -156,19 +173,45 @@ export default function OnboardingAuthGate() {
             </div>
           )}
 
-          <button
-            type="button"
-            onClick={handleGoogleSignIn}
-            disabled={busy}
-            className="w-full h-12 rounded-2xl border border-[#E5E7EB] bg-white hover:bg-[#F3F6F9] text-[#252B35] font-bold text-sm shadow-xs flex items-center justify-center gap-2.5 transition disabled:opacity-60"
-          >
-            {busy ? (
-              <Loader2 className="h-4 w-4 animate-spin text-[#173B65]" />
-            ) : (
-              <GoogleMark />
-            )}
-            <span>Continue with Google</span>
-          </button>
+          {googleEnabled && (
+            <button
+              type="button"
+              onClick={handleGoogleSignIn}
+              disabled={busy}
+              className="w-full h-12 rounded-2xl border border-[#E5E7EB] bg-white hover:bg-[#F3F6F9] text-[#252B35] font-bold text-sm shadow-xs flex items-center justify-center gap-2.5 transition disabled:opacity-60"
+            >
+              {busy ? (
+                <Loader2 className="h-4 w-4 animate-spin text-[#173B65]" />
+              ) : (
+                <GoogleMark />
+              )}
+              <span>Continue with Google</span>
+            </button>
+          )}
+
+          {phoneEnabled && (
+            <button
+              type="button"
+              onClick={() => {
+                markOnboardingSeen()
+                setAuthDialogOpen(true)
+              }}
+              className={`w-full h-12 rounded-2xl font-bold text-sm flex items-center justify-center gap-2 transition ${
+                googleEnabled
+                  ? "border border-[#E5E7EB] bg-[#F3F6F9] hover:bg-[#E5E7EB]/70 text-[#173B65]"
+                  : "border border-[#E5E7EB] bg-white hover:bg-[#F3F6F9] text-[#173B65] shadow-xs"
+              }`}
+            >
+              <Smartphone className="h-4 w-4" />
+              <span>Login with Phone Number (OTP)</span>
+            </button>
+          )}
+
+          {bothDisabled && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-[11px] text-amber-900 leading-relaxed text-center font-medium">
+              Customer login &amp; registration are currently disabled. You can browse freely as Guest.
+            </div>
+          )}
 
           <button
             type="button"

@@ -65,7 +65,7 @@ export async function POST(request: NextRequest) {
       body?.uid?.trim() ||
         body?.phone?.trim() ||
         body?.email?.trim() ||
-        (body?.name?.trim() && body.name.trim() !== "Kherwal Guest")
+        (body?.name?.trim() && body.name.trim() !== "Guest User")
     )
 
     if (!hasIdentity) {

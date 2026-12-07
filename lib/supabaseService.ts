@@ -2,6 +2,7 @@ import { supabase, describeSupabaseError } from "@/lib/supabaseClient"
 import type { SavedAddress, StructuredAddress } from "@/lib/address"
 import type { PaymentAndChargeSettings } from "@/lib/pricing"
 import type { AppLanguage } from "@/lib/profileTranslations"
+import { normalizeGuestName } from "@/lib/constants"
 
 export interface SupabaseCategoryRow {
   id: string
@@ -28,6 +29,18 @@ export interface SupabaseGalleryRow {
   url: string
   label?: string | null
   created_at?: string
+}
+
+export interface CustomerAuthSettings {
+  phoneOtpEnabled: boolean
+  googleSignInEnabled: boolean
+  updatedAt: string
+}
+
+export const DEFAULT_CUSTOMER_AUTH_SETTINGS: CustomerAuthSettings = {
+  phoneOtpEnabled: true,
+  googleSignInEnabled: true,
+  updatedAt: "2026-01-01T00:00:00.000Z",
 }
 
 export interface SupabaseCustomerPayload {
@@ -235,7 +248,10 @@ export async function fetchSupabaseCustomerByIdentity(identity: {
         .eq("uid", cleanUid)
         .order("updated_at", { ascending: false })
         .limit(1)
-      if (data && data[0]) return data[0] as SupabaseCustomerPayload
+      if (data && data[0]) {
+        const row = data[0] as SupabaseCustomerPayload
+        return { ...row, name: normalizeGuestName(row.name) }
+      }
     }
     if (cleanPhone.length === 10) {
       const { data } = await supabase
@@ -243,7 +259,10 @@ export async function fetchSupabaseCustomerByIdentity(identity: {
         .select("*")
         .eq("phone_or_key", cleanPhone)
         .limit(1)
-      if (data && data[0]) return data[0] as SupabaseCustomerPayload
+      if (data && data[0]) {
+        const row = data[0] as SupabaseCustomerPayload
+        return { ...row, name: normalizeGuestName(row.name) }
+      }
     }
     if (cleanEmail) {
       const { data } = await supabase
@@ -252,7 +271,10 @@ export async function fetchSupabaseCustomerByIdentity(identity: {
         .eq("email", cleanEmail)
         .order("updated_at", { ascending: false })
         .limit(1)
-      if (data && data[0]) return data[0] as SupabaseCustomerPayload
+      if (data && data[0]) {
+        const row = data[0] as SupabaseCustomerPayload
+        return { ...row, name: normalizeGuestName(row.name) }
+      }
     }
   } catch {
     return null
@@ -598,11 +620,95 @@ export async function fetchSupabaseSettings(
   }
 }
 
+export function normalizeCustomerAuthSettingsRow(
+  row: Record<string, unknown> | null | undefined
+): CustomerAuthSettings {
+  if (!row) return DEFAULT_CUSTOMER_AUTH_SETTINGS
+  return {
+    phoneOtpEnabled:
+      typeof row.phone_otp_enabled === "boolean"
+        ? row.phone_otp_enabled
+        : DEFAULT_CUSTOMER_AUTH_SETTINGS.phoneOtpEnabled,
+    googleSignInEnabled:
+      typeof row.google_signin_enabled === "boolean"
+        ? row.google_signin_enabled
+        : DEFAULT_CUSTOMER_AUTH_SETTINGS.googleSignInEnabled,
+    updatedAt: row.updated_at
+      ? String(row.updated_at)
+      : DEFAULT_CUSTOMER_AUTH_SETTINGS.updatedAt,
+  }
+}
+
+function normalizeCustomerAuthFallbackShop(shop: unknown): CustomerAuthSettings {
+  if (!shop || typeof shop !== "object") return DEFAULT_CUSTOMER_AUTH_SETTINGS
+  const record = shop as Record<string, unknown>
+  return {
+    phoneOtpEnabled:
+      typeof record.phoneOtpEnabled === "boolean"
+        ? record.phoneOtpEnabled
+        : DEFAULT_CUSTOMER_AUTH_SETTINGS.phoneOtpEnabled,
+    googleSignInEnabled:
+      typeof record.googleSignInEnabled === "boolean"
+        ? record.googleSignInEnabled
+        : DEFAULT_CUSTOMER_AUTH_SETTINGS.googleSignInEnabled,
+    updatedAt: record.updatedAt
+      ? String(record.updatedAt)
+      : DEFAULT_CUSTOMER_AUTH_SETTINGS.updatedAt,
+  }
+}
+
+function isMissingTableError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false
+  const code = "code" in error ? String((error as { code?: unknown }).code || "") : ""
+  const msg = "message" in error ? String((error as { message?: unknown }).message || "") : ""
+  return (
+    code === "PGRST205" ||
+    code === "42P01" ||
+    msg.includes("Could not find the table") ||
+    msg.toLowerCase().includes("does not exist")
+  )
+}
+
+export async function fetchSupabaseCustomerAuthSettings(
+  fallback: CustomerAuthSettings = DEFAULT_CUSTOMER_AUTH_SETTINGS
+): Promise<CustomerAuthSettings> {
+  if (!supabase) return fallback
+  try {
+    const { data, error } = await supabase
+      .from("online_auth_settings")
+      .select("id, phone_otp_enabled, google_signin_enabled, updated_at")
+      .eq("id", "default")
+      .maybeSingle()
+
+    if (!error) {
+      return data
+        ? normalizeCustomerAuthSettingsRow(data as Record<string, unknown>)
+        : fallback
+    }
+
+    if (!isMissingTableError(error)) {
+      return fallback
+    }
+
+    const { data: fbData, error: fbError } = await supabase
+      .from("shop_settings")
+      .select("id, shop")
+      .eq("id", "online_auth")
+      .maybeSingle()
+
+    if (fbError || !fbData) return fallback
+    return normalizeCustomerAuthFallbackShop(fbData.shop)
+  } catch {
+    return fallback
+  }
+}
+
 export function subscribeStorefrontRealtime(handlers: {
   onProductsChange?: () => void
   onCategoriesChange?: () => void
   onOrdersChange?: () => void
   onSettingsChange?: () => void
+  onAuthSettingsChange?: (settings?: CustomerAuthSettings) => void
   onCustomersChange?: () => void
 }): () => void {
   if (!supabase) return () => {}
@@ -628,6 +734,53 @@ export function subscribeStorefrontRealtime(handlers: {
       "postgres_changes",
       { event: "*", schema: "public", table: "payment_charge_settings" },
       () => handlers.onSettingsChange?.()
+    )
+    .on(
+      "postgres_changes",
+      {
+        event: "*",
+        schema: "public",
+        table: "online_auth_settings",
+        filter: "id=eq.default",
+      },
+      (payload) => {
+        if (payload.eventType === "DELETE") {
+          handlers.onAuthSettingsChange?.(DEFAULT_CUSTOMER_AUTH_SETTINGS)
+          return
+        }
+        if (payload.new && typeof payload.new === "object") {
+          handlers.onAuthSettingsChange?.(
+            normalizeCustomerAuthSettingsRow(
+              payload.new as Record<string, unknown>
+            )
+          )
+          return
+        }
+        handlers.onAuthSettingsChange?.()
+      }
+    )
+    .on(
+      "postgres_changes",
+      {
+        event: "*",
+        schema: "public",
+        table: "shop_settings",
+        filter: "id=eq.online_auth",
+      },
+      (payload) => {
+        if (payload.eventType === "DELETE") {
+          handlers.onAuthSettingsChange?.(DEFAULT_CUSTOMER_AUTH_SETTINGS)
+          return
+        }
+        if (payload.new && typeof payload.new === "object") {
+          const row = payload.new as Record<string, unknown>
+          handlers.onAuthSettingsChange?.(
+            normalizeCustomerAuthFallbackShop(row.shop)
+          )
+          return
+        }
+        handlers.onAuthSettingsChange?.()
+      }
     )
     .on(
       "postgres_changes",

@@ -12,6 +12,7 @@ import {
 import { getProducts } from "@/lib/getProducts"
 import type { SavedAddress, StructuredAddress } from "@/lib/address"
 import type { AppLanguage } from "@/lib/profileTranslations"
+import { normalizeGuestName } from "@/lib/constants"
 import { signCheckoutIntent, verifyCheckoutIntent } from "./paymentCrypto"
 import {
   pullCustomerProfileFromExternalDbs,
@@ -265,7 +266,12 @@ function parseStoreJson(raw: string): CommerceStoreFile {
     orders: Array.isArray(parsed.orders) ? parsed.orders : [],
     transactions: Array.isArray(parsed.transactions) ? parsed.transactions : [],
     refunds: Array.isArray(parsed.refunds) ? parsed.refunds : [],
-    customers: Array.isArray(parsed.customers) ? parsed.customers : [],
+    customers: Array.isArray(parsed.customers)
+      ? parsed.customers.map((customer) => ({
+          ...customer,
+          name: normalizeGuestName(customer.name),
+        }))
+      : [],
     processedWebhookIds: Array.isArray(parsed.processedWebhookIds)
       ? parsed.processedWebhookIds
       : [],
@@ -1800,7 +1806,7 @@ export async function upsertCustomerProfileWithStatus(input: {
       key: nextKey,
       uid: cleanUid || existing?.uid || remoteCustomer?.uid,
       name:
-        cleanName === "Kherwal Guest" && (existing?.name || remoteCustomer?.name)
+        cleanName === "Guest User" && (existing?.name || remoteCustomer?.name)
           ? existing?.name || remoteCustomer?.name || cleanName
           : cleanName,
       phone: cleanPhone || existing?.phone || remoteCustomer?.phone || "",

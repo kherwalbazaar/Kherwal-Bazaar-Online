@@ -1,5 +1,4 @@
 import { initializeApp, getApps, getApp, type FirebaseApp } from "firebase/app"
-import { getDatabase, ref as dbRef, update as dbUpdate } from "firebase/database"
 import {
   getAnalytics,
   isSupported as isAnalyticsSupported,
@@ -105,6 +104,9 @@ export async function signInWithGoogleAuth(): Promise<User> {
     )
   }
   const provider = new GoogleAuthProvider()
+  // Always show Google's account chooser so the customer can pick which
+  // Gmail account to continue with, even if only one is signed in.
+  provider.setCustomParameters({ prompt: "select_account" })
   const result = await signInWithPopup(auth, provider)
   return result.user
 }
@@ -152,46 +154,3 @@ export function subscribeFirebaseAuth(
   return onAuthStateChanged(auth, callback)
 }
 
-export async function syncFirebaseCustomerProfile(customer: {
-  uid?: string
-  name: string
-  phone?: string
-  email?: string
-  photoUrl?: string
-  authProvider?: "phone" | "google"
-  address?: string
-}): Promise<void> {
-  if (typeof window === "undefined") return
-  if (!firebaseConfig.databaseURL) return
-  const app = getFirebaseApp()
-  if (!app) return
-
-  const digits = String(customer.phone || "").replace(/\D/g, "")
-  const phone10 = digits.length >= 10 ? digits.slice(-10) : digits
-  const rawKey =
-    phone10 ||
-    customer.email?.trim().toLowerCase() ||
-    customer.uid?.trim() ||
-    customer.name.trim().toLowerCase()
-  if (!rawKey) return
-
-  const safeKey = rawKey.replace(/[.#$\[\]/]/g, "_").slice(0, 120)
-  try {
-    const db = getDatabase(app)
-    const payload: Record<string, unknown> = {
-      key: safeKey,
-      name: customer.name.trim() || "Kherwal Member",
-      phone: phone10 || customer.phone?.trim() || "",
-      address: customer.address?.trim() || "",
-      updatedAt: new Date().toISOString(),
-    }
-    if (customer.uid) payload.uid = customer.uid
-    if (customer.email) payload.email = customer.email.trim().toLowerCase()
-    if (customer.photoUrl) payload.photoUrl = customer.photoUrl
-    if (customer.authProvider) payload.authProvider = customer.authProvider
-
-    await dbUpdate(dbRef(db, `online/customers/${safeKey}`), payload)
-  } catch {
-    // Non-blocking: server API /api/customers handles primary persistence
-  }
-}

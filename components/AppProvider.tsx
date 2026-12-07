@@ -17,12 +17,12 @@ import type {
   WalletTransaction,
 } from "@/lib/server/commerceStore"
 import type { AppLanguage } from "@/lib/profileTranslations"
+import { normalizeGuestName } from "@/lib/constants"
 import {
   getFirebaseUserPhotoUrl,
   initFirebaseAnalytics,
   signOutFirebaseAuth,
   subscribeFirebaseAuth,
-  syncFirebaseCustomerProfile,
 } from "@/lib/firebaseClient"
 import {
   extractSupabaseUserProfile,
@@ -30,9 +30,12 @@ import {
   subscribeSupabaseAuth,
 } from "@/lib/supabaseClient"
 import {
+  DEFAULT_CUSTOMER_AUTH_SETTINGS,
   fetchSupabaseCustomerByIdentity,
+  fetchSupabaseCustomerAuthSettings,
   subscribeStorefrontRealtime,
   upsertSupabaseCustomer,
+  type CustomerAuthSettings,
 } from "@/lib/supabaseService"
 
 export type CartItem = {
@@ -150,6 +153,11 @@ type AppContextValue = {
   setDefaultAddress: (id: string) => void
   paymentSettings: PaymentAndChargeSettings
   refreshPaymentSettings: () => Promise<void>
+  customerAuthSettings: CustomerAuthSettings
+  authSettingsLoaded: boolean
+  refreshCustomerAuthSettings: () => Promise<void>
+  authDialogOpen: boolean
+  setAuthDialogOpen: (open: boolean) => void
   orders: ServerOrderRecord[]
   recordCustomerOrder: (order: ServerOrderRecord) => void
   refreshOrders: () => Promise<void>
@@ -169,7 +177,7 @@ type AppContextValue = {
 }
 
 const DEFAULT_PROFILE: UserProfile = {
-  name: "Kherwal Guest",
+  name: "Guest User",
   phone: "",
   email: "",
   authProvider: "guest",
@@ -222,6 +230,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [paymentSettings, setPaymentSettings] = useState<PaymentAndChargeSettings>(
     DEFAULT_PAYMENT_CHARGE_SETTINGS
   )
+  const [customerAuthSettings, setCustomerAuthSettings] =
+    useState<CustomerAuthSettings>(DEFAULT_CUSTOMER_AUTH_SETTINGS)
+  const [authSettingsLoaded, setAuthSettingsLoaded] = useState(false)
+  const [authDialogOpen, setAuthDialogOpen] = useState(false)
   const [orderIds, setOrderIds] = useState<string[]>([])
   const [orders, setOrders] = useState<ServerOrderRecord[]>([])
   const [walletBalance, setWalletBalance] = useState<number>(0)
@@ -251,6 +263,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
     } catch {
       // fallback to defaults
+    }
+  }, [])
+
+  const refreshCustomerAuthSettings = useCallback(async () => {
+    try {
+      const loaded = await fetchSupabaseCustomerAuthSettings(
+        DEFAULT_CUSTOMER_AUTH_SETTINGS
+      )
+      setCustomerAuthSettings(loaded)
+    } catch {
+      // keep existing or default settings
+    } finally {
+      setAuthSettingsLoaded(true)
     }
   }, [])
 
@@ -339,12 +364,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       let loadedProfile = DEFAULT_PROFILE
       if (savedProfileRaw) {
         loadedProfile = { ...DEFAULT_PROFILE, ...JSON.parse(savedProfileRaw) }
+        loadedProfile.name = normalizeGuestName(loadedProfile.name)
         setProfile(loadedProfile)
       }
       let hasAuth = false
       if (savedAuthRaw) {
         const parsedAuth = JSON.parse(savedAuthRaw) as AuthSession | null
         if (parsedAuth?.isAuthenticated) {
+          parsedAuth.name = normalizeGuestName(parsedAuth.name)
           setAuthSession(parsedAuth)
           hasAuth = true
         }
@@ -379,7 +406,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           id: `addr-${Date.now()}`,
           label: "Home",
           recipientName:
-            loadedProfile.name === "Kherwal Guest" ? "" : loadedProfile.name,
+            loadedProfile.name === "Guest User" ? "" : loadedProfile.name,
           phone: loadedProfile.phone || "",
           structuredAddress: loadedProfile.structuredAddress,
           formattedAddress:
@@ -405,7 +432,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
 
     refreshPaymentSettings()
-  }, [fetchOrdersByIds, refreshPaymentSettings])
+    void refreshCustomerAuthSettings()
+  }, [fetchOrdersByIds, refreshPaymentSettings, refreshCustomerAuthSettings])
 
   useEffect(() => {
     if (!hydrated) return
@@ -499,7 +527,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         !cleanUid &&
         !cleanPhone &&
         !cleanEmail &&
-        (!cleanName || cleanName === "Kherwal Guest")
+        (!cleanName || cleanName === "Guest User")
       ) {
         return { ok: false, error: "Profile identity is required to save." }
       }
@@ -621,8 +649,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         )
       }
 
-      void syncFirebaseCustomerProfile(payload)
-
       if (lastSyncedProfileKeyRef.current === fingerprint) {
         if (sbOk || apiSbOk) {
           clearAddressesRef.current = false
@@ -682,7 +708,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         ...prev,
         uid: sbUser.uid,
         authProvider: "google",
-        name: prev.name === "Kherwal Guest" ? sbUser.name : prev.name || sbUser.name,
+        name: prev.name === "Guest User" ? sbUser.name : prev.name || sbUser.name,
         phone: prev.phone || sbUser.phone,
         email: sbUser.email || prev.email,
         photoUrl: sbUser.photoUrl || prev.photoUrl,
@@ -698,7 +724,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const remoteName = remote.name?.trim()
         const validRemoteName =
           remoteName &&
-          remoteName !== "Kherwal Guest" &&
+          remoteName !== "Guest User" &&
           remoteName !== "Kherwal Member"
             ? remoteName
             : undefined
@@ -714,7 +740,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             ...prev,
             name:
               validRemoteName &&
-              (prev.name === "Kherwal Guest" || prev.name === sbUser.name || !prev.name)
+              (prev.name === "Guest User" || prev.name === sbUser.name || !prev.name)
                 ? validRemoteName
                 : prev.name,
             phone: prev.phone || remote.phone || "",
@@ -731,7 +757,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                     ...curr,
                     name:
                       validRemoteName &&
-                      (curr.name === "Kherwal Guest" ||
+                      (curr.name === "Guest User" ||
                         curr.name === sbUser.name ||
                         !curr.name)
                         ? validRemoteName
@@ -791,6 +817,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       onSettingsChange: () => {
         void refreshPaymentSettings()
       },
+      onAuthSettingsChange: (nextAuthSettings) => {
+        if (nextAuthSettings) {
+          setCustomerAuthSettings(nextAuthSettings)
+          setAuthSettingsLoaded(true)
+          return
+        }
+        void refreshCustomerAuthSettings()
+      },
       onProductsChange: () => {
         void fetch("/api/catalog?refresh=1", { cache: "no-store" })
           .then(() => {
@@ -809,7 +843,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       },
     })
     return () => unsubscribe()
-  }, [refreshOrders, refreshPaymentSettings, router])
+  }, [refreshOrders, refreshPaymentSettings, refreshCustomerAuthSettings, router])
 
   useEffect(() => {
     void initFirebaseAnalytics()
@@ -841,7 +875,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         ...prev,
         uid: fbUser.uid,
         authProvider: provider,
-        name: prev.name === "Kherwal Guest" ? nextName : prev.name || nextName,
+        name: prev.name === "Guest User" ? nextName : prev.name || nextName,
         phone: prev.phone || nextPhone,
         email: nextEmail || prev.email,
         photoUrl: nextPhoto || prev.photoUrl,
@@ -857,7 +891,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const remoteName = remote.name?.trim()
         const validRemoteName =
           remoteName &&
-          remoteName !== "Kherwal Guest" &&
+          remoteName !== "Guest User" &&
           remoteName !== "Kherwal Member"
             ? remoteName
             : undefined
@@ -873,7 +907,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             ...prev,
             name:
               validRemoteName &&
-              (prev.name === "Kherwal Guest" || prev.name === nextName || !prev.name)
+              (prev.name === "Guest User" || prev.name === nextName || !prev.name)
                 ? validRemoteName
                 : prev.name,
             phone: prev.phone || remote.phone || "",
@@ -1317,6 +1351,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setDefaultAddress,
         paymentSettings,
         refreshPaymentSettings,
+        customerAuthSettings,
+        authSettingsLoaded,
+        refreshCustomerAuthSettings,
+        authDialogOpen,
+        setAuthDialogOpen,
         orders,
         recordCustomerOrder,
         refreshOrders,

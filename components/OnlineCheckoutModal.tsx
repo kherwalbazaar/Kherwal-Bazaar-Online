@@ -206,7 +206,7 @@ export default function OnlineCheckoutModal() {
         setFormMode("add")
         setEditingId(null)
         setLabel("Home")
-        setName(profile.name === "Kherwal Guest" ? "" : profile.name)
+        setName(profile.name === "Guest User" ? "" : profile.name)
         setPhone(profile.phone || "")
         setStructuredAddress(
           profile.structuredAddress
@@ -301,7 +301,7 @@ export default function OnlineCheckoutModal() {
     setFormMode("add")
     setEditingId(null)
     setLabel("Office")
-    setName(profile.name === "Kherwal Guest" ? "" : profile.name)
+    setName(profile.name === "Guest User" ? "" : profile.name)
     setPhone(profile.phone || "")
     setStructuredAddress({ ...EMPTY_STRUCTURED_ADDRESS })
     setError(null)

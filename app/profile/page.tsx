@@ -29,7 +29,6 @@ import AddressLabelBadge, {
   getAddressLabelIcon,
 } from "@/components/AddressLabelBadge"
 import WhatsAppIcon from "@/components/WhatsAppIcon"
-import ProfileAuthDialog from "@/components/profile/ProfileAuthDialog"
 import {
   CouponsOffersDialog,
   InfoPolicyDialog,
@@ -97,13 +96,25 @@ export default function ProfilePage() {
     orders,
     walletBalance,
     walletTransactions,
+    customerAuthSettings,
+    authSettingsLoaded,
+    setAuthDialogOpen,
   } = useApp()
 
   const copy = PROFILE_COPY[appLanguage]
   const activeLanguageLabel =
     LANGUAGE_OPTIONS.find((l) => l.code === appLanguage)?.nativeLabel || "English"
 
-  const [authOpen, setAuthOpen] = useState(false)
+  // Delivery addresses can only be added once a customer profile exists.
+  const hasProfileData =
+    isAuthenticated &&
+    Boolean(
+      (profile.name?.trim() && profile.name !== "Guest User") ||
+        profile.phone?.trim() ||
+        profile.email?.trim() ||
+        profile.uid
+    )
+
   const [profileOpen, setProfileOpen] = useState(false)
   const [addressModalOpen, setAddressModalOpen] = useState(false)
   const [editingAddressId, setEditingAddressId] = useState<string | null>(null)
@@ -166,7 +177,7 @@ export default function ProfilePage() {
     setAccountError(null)
 
     const cleanName =
-      accountName.trim() || (isAuthenticated ? "Kherwal Member" : "Kherwal Guest")
+      accountName.trim() || (isAuthenticated ? "Kherwal Member" : "Guest User")
     const rawPhone = accountPhone.trim()
     const digits = rawPhone.replace(/\D/g, "")
     if (rawPhone && digits.length < 10) {
@@ -178,7 +189,7 @@ export default function ProfilePage() {
 
     setSavingAccount(true)
     try {
-      if (!isAuthenticated && cleanPhone.length === 10 && cleanName !== "Kherwal Guest") {
+      if (!isAuthenticated && cleanPhone.length === 10 && cleanName !== "Guest User") {
         signInAccount({
           provider: "phone",
           name: cleanName,
@@ -226,7 +237,7 @@ export default function ProfilePage() {
   }
 
   const openAddAddress = () => {
-    if (!isAuthenticated) {
+    if (!hasProfileData) {
       requireProfileForAction(
         "Create your profile & save your default delivery address",
         () => {}
@@ -236,7 +247,7 @@ export default function ProfilePage() {
     setEditingAddressId(null)
     setAddrLabelChoice(savedAddresses.length === 0 ? "Home" : "Shop/Office")
     setCustomLabel("")
-    setAddrName(profile.name === "Kherwal Guest" ? "" : profile.name)
+    setAddrName(profile.name === "Guest User" ? "" : profile.name)
     setAddrPhone(profile.phone || "")
     setAddrDefault(savedAddresses.length === 0)
     setStructuredInput({
@@ -381,7 +392,7 @@ export default function ProfilePage() {
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
                 <h1 className="text-white font-bold text-lg leading-tight truncate">
-                  {isAuthenticated ? profile.name : "Kherwal Guest"}
+                  {isAuthenticated ? profile.name : "Guest User"}
                 </h1>
                 {isAuthenticated &&
                   (supabaseVerified ? (
@@ -438,39 +449,67 @@ export default function ProfilePage() {
 
           <button
             type="button"
-            onClick={() => setWalletOpen(true)}
-            aria-label={`Kherwal Wallet balance ₹${walletBalance.toLocaleString()}`}
+            onClick={() => {
+              if (!hasProfileData) {
+                requireProfileForAction(
+                  "Create your profile to view your wallet balance",
+                  () => {}
+                )
+                return
+              }
+              setWalletOpen(true)
+            }}
+            aria-label={
+              hasProfileData
+                ? `Kherwal Wallet balance ₹${walletBalance.toLocaleString()}`
+                : "Wallet balance hidden until you create a profile"
+            }
             className="shrink-0 inline-flex items-center gap-1 rounded-full bg-white/15 hover:bg-white/25 border border-white/15 px-2.5 py-1 text-[11px] font-bold text-white transition"
           >
             <Wallet className="w-3.5 h-3.5" />
-            <span>₹{walletBalance.toLocaleString()}</span>
+            <span
+              className={
+                hasProfileData ? "" : "blur-[5px] select-none"
+              }
+              aria-hidden={!hasProfileData}
+            >
+              ₹{walletBalance.toLocaleString()}
+            </span>
           </button>
         </div>
 
         {!isAuthenticated && (
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() =>
-                requireProfileForAction(
-                  "Create your profile, delivery address & fit preferences",
-                  () => {}
-                )
-              }
-              className="w-full bg-[#087F5B] hover:bg-[#066749] text-white font-bold text-xs py-2.5 px-3 rounded-xl shadow-sm flex items-center justify-center gap-1.5 transition"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Create Profile</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setAuthOpen(true)}
-              className="w-full bg-white hover:bg-[#F3F6F9] text-[#173B65] font-bold text-xs py-2.5 px-3 rounded-xl shadow-sm flex items-center justify-center gap-1.5 transition"
-            >
-              <LogIn className="w-4 h-4" />
-              <span>{copy.loginCta}</span>
-            </button>
-          </div>
+          authSettingsLoaded &&
+          !customerAuthSettings.phoneOtpEnabled &&
+          !customerAuthSettings.googleSignInEnabled ? (
+            <div className="rounded-xl border border-amber-300/40 bg-amber-500/20 px-3 py-2 text-center text-[11px] font-semibold text-amber-100">
+              Customer login &amp; registration are currently disabled by the store.
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  requireProfileForAction(
+                    "Create your profile, delivery address & fit preferences",
+                    () => {}
+                  )
+                }
+                className="w-full bg-[#087F5B] hover:bg-[#066749] text-white font-bold text-xs py-2.5 px-3 rounded-xl shadow-sm flex items-center justify-center gap-1.5 transition"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Create Profile</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setAuthDialogOpen(true)}
+                className="w-full bg-white hover:bg-[#F3F6F9] text-[#173B65] font-bold text-xs py-2.5 px-3 rounded-xl shadow-sm flex items-center justify-center gap-1.5 transition"
+              >
+                <LogIn className="w-4 h-4" />
+                <span>{copy.loginCta}</span>
+              </button>
+            </div>
+          )
         )}
       </div>
 
@@ -488,7 +527,13 @@ export default function ProfilePage() {
             <button
               type="button"
               onClick={openAddAddress}
-              className="inline-flex items-center gap-1 text-xs font-semibold text-[#173B65] hover:underline"
+              disabled={!hasProfileData}
+              title={
+                hasProfileData
+                  ? undefined
+                  : "Create your profile first to add an address"
+              }
+              className="inline-flex items-center gap-1 text-xs font-semibold text-[#173B65] hover:underline disabled:opacity-40 disabled:cursor-not-allowed disabled:no-underline"
             >
               <Plus className="w-3.5 h-3.5" />
               {copy.addAddress}
@@ -501,10 +546,21 @@ export default function ProfilePage() {
                 Save Home, Shop/Office, or custom Odisha / Mayurbhanj delivery
                 addresses for fast 1-tap checkout.
               </p>
+              {!hasProfileData && (
+                <p className="text-[11px] font-medium text-[#B45309]">
+                  Create your profile first to add a delivery address.
+                </p>
+              )}
               <button
                 type="button"
                 onClick={openAddAddress}
-                className="inline-flex items-center gap-1.5 bg-[#173B65] hover:bg-[#122E50] text-white text-xs font-semibold px-4 py-2 rounded-full transition"
+                disabled={!hasProfileData}
+                title={
+                  hasProfileData
+                    ? undefined
+                    : "Create your profile first to add an address"
+                }
+                className="inline-flex items-center gap-1.5 bg-[#173B65] hover:bg-[#122E50] text-white text-xs font-semibold px-4 py-2 rounded-full transition disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-[#173B65]"
               >
                 <Plus className="w-3.5 h-3.5" />
                 Add Delivery Address
@@ -579,7 +635,13 @@ export default function ProfilePage() {
               <button
                 type="button"
                 onClick={openAddAddress}
-                className="w-full py-2.5 rounded-xl border border-dashed border-[#173B65]/35 bg-[#F3F6F9] hover:bg-[#EEF3F8] text-[#173B65] text-xs font-semibold flex items-center justify-center gap-1.5 transition"
+                disabled={!hasProfileData}
+                title={
+                  hasProfileData
+                    ? undefined
+                    : "Create your profile first to add an address"
+                }
+                className="w-full py-2.5 rounded-xl border border-dashed border-[#173B65]/35 bg-[#F3F6F9] hover:bg-[#EEF3F8] text-[#173B65] text-xs font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-[#F3F6F9]"
               >
                 <Plus className="w-3.5 h-3.5" />
                 Add Delivery Address
@@ -825,9 +887,6 @@ export default function ProfilePage() {
           </button>
         </div>
       </div>
-
-      {/* Login / Sign Up Dialog */}
-      <ProfileAuthDialog open={authOpen} onOpenChange={setAuthOpen} />
 
       {/* Edit Account Dialog */}
       <Dialog open={profileOpen} onOpenChange={setProfileOpen}>

@@ -16,6 +16,7 @@ import {
 } from "lucide-react"
 import { useApp } from "./AppProvider"
 import OnlineCheckoutModal from "./OnlineCheckoutModal"
+import ProfileAuthDialog from "./profile/ProfileAuthDialog"
 import WhatsAppIcon from "./WhatsAppIcon"
 
 export default function GlobalDrawers() {
@@ -33,6 +34,8 @@ export default function GlobalDrawers() {
     setNotificationsOpen,
     messagesOpen,
     setMessagesOpen,
+    authDialogOpen,
+    setAuthDialogOpen,
   } = useApp()
 
   return (
@@ -206,6 +209,9 @@ export default function GlobalDrawers() {
 
       {/* Online-Only Checkout & Order Placed Confirmation Modal */}
       <OnlineCheckoutModal />
+
+      {/* Customer Login Dialog (accessible across storefront & real-time auth settings) */}
+      <ProfileAuthDialog open={authDialogOpen} onOpenChange={setAuthDialogOpen} />
 
       {/* Notifications / Offers Drawer */}
       {notificationsOpen && (

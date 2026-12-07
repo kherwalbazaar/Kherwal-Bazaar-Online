@@ -1,3 +1,12 @@
+export const GUEST_USER_NAME = "Guest User"
+
+/** Guest name stored by older builds; normalized to GUEST_USER_NAME on read. */
+export const LEGACY_GUEST_USER_NAME = "Kherwal Guest"
+
+export function normalizeGuestName(name?: string | null): string {
+  return name === LEGACY_GUEST_USER_NAME ? GUEST_USER_NAME : String(name || "")
+}
+
 export const DEFAULT_CATEGORIES = [
     { id: "man", name: "Man", color: "bg-[#173B65]", subtitle: "Shop Men's", image: "https://ik.imagekit.io/kherwalbazaar/Man.png?updatedAt=1765775617439" },
     { id: "women", name: "Woman", color: "bg-[#087F5B]", subtitle: "Shop Women's", image: "https://ik.imagekit.io/kherwalbazaar/Women.png?updatedAt=1765775701461" },
