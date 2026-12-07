@@ -464,37 +464,48 @@ export async function pullCustomerProfilesFromExternalDbs(
   supabaseOk: boolean
   supabaseError?: string
 }> {
-  const customerMap = new Map<string, OnlineCustomerProfileRecord>()
+  const localByKey = new Map<string, OnlineCustomerProfileRecord>()
   for (const c of localCustomers) {
-    if (c?.key) customerMap.set(c.key, c)
+    if (c?.key) localByKey.set(c.key, c)
   }
-
-  let changed = false
 
   const sbRes = await supabaseSelectWithStatus<Record<string, unknown>>(
     "online_customers?select=*&order=updated_at.desc"
   )
 
+  // When Supabase online_customers responds cleanly, treat it as authoritative
+  // so deleted customers in Supabase are not resurrected from local JSON.
   if (sbRes.ok && Array.isArray(sbRes.data)) {
+    const customerMap = new Map<string, OnlineCustomerProfileRecord>()
     for (const row of sbRes.data) {
       const mapped = mapSupabaseCustomerRow(row)
       if (!mapped.key) continue
       const existing = customerMap.get(mapped.key)
-      const merged = mergeCustomerRecords(existing, mapped)
-      if (!existing || JSON.stringify(existing) !== JSON.stringify(merged)) {
-        customerMap.set(mapped.key, merged)
-        changed = true
-      }
+      const localMatch = localByKey.get(mapped.key)
+      const merged = mergeCustomerRecords(existing || localMatch, mapped)
+      customerMap.set(mapped.key, merged)
+    }
+
+    const customers = Array.from(customerMap.values()).sort((a, b) =>
+      newerIso(b.updatedAt, a.updatedAt)
+    )
+    const changed = JSON.stringify(customers) !== JSON.stringify(localCustomers)
+
+    return {
+      customers,
+      changed,
+      supabaseOk: true,
+      supabaseError: sbRes.error,
     }
   }
 
-  const customers = Array.from(customerMap.values()).sort((a, b) =>
+  const customers = Array.from(localByKey.values()).sort((a, b) =>
     newerIso(b.updatedAt, a.updatedAt)
   )
 
   return {
     customers,
-    changed,
+    changed: false,
     supabaseOk: sbRes.ok,
     supabaseError: sbRes.error,
   }
