@@ -15,6 +15,7 @@ import type { AppLanguage } from "@/lib/profileTranslations"
 import { normalizeGuestName } from "@/lib/constants"
 import { signCheckoutIntent, verifyCheckoutIntent } from "./paymentCrypto"
 import {
+  deleteSupabaseCustomer,
   pullCustomerProfileFromExternalDbs,
   pullCustomerProfilesFromExternalDbs,
   pullOrdersFromExternalDbs,
@@ -24,6 +25,13 @@ import {
   syncSettingsToExternalDbs,
   updateSupabaseCustomerBlocked,
 } from "./externalDbSync"
+import {
+  fetchCustomerCouponRedemptionsFromSupabase,
+  redeemCouponAtomicallyInSupabase,
+  releaseCouponRedemptionInSupabase,
+  validateCouponUsageForCustomer,
+} from "./couponStore"
+import type { CouponRedemption } from "@/lib/coupons"
 
 export type OrderStatus =
   | "PENDING_PAYMENT"
@@ -479,11 +487,107 @@ export async function resolveServerItems(
   })
 }
 
+const REDEEMED_ORDER_STATUSES = new Set<OrderStatus>([
+  "CONFIRMED",
+  "PACKED",
+  "OUT_FOR_DELIVERY",
+  "DELIVERED",
+])
+
+function orderMatchesIdentityForCoupon(
+  order: ServerOrderRecord,
+  identity: {
+    customerKey?: string
+    uid?: string
+    phone?: string
+    email?: string
+  }
+): boolean {
+  const orderKey = String(order.customerKey || "").trim().toLowerCase()
+  if (
+    identity.customerKey &&
+    orderKey &&
+    orderKey === identity.customerKey.trim().toLowerCase()
+  ) {
+    return true
+  }
+  const orderUid = String(order.customer?.uid || "").trim()
+  if (identity.uid && orderUid && orderUid === identity.uid.trim()) {
+    return true
+  }
+  const orderPhone = normalizePhone10(order.customer?.phone)
+  if (
+    identity.phone &&
+    orderPhone &&
+    orderPhone === normalizePhone10(identity.phone)
+  ) {
+    return true
+  }
+  const orderEmail = String(order.customer?.email || "").trim().toLowerCase()
+  if (
+    identity.email &&
+    orderEmail &&
+    orderEmail === identity.email.trim().toLowerCase()
+  ) {
+    return true
+  }
+  return false
+}
+
+export async function listMergedCustomerCouponRedemptions(identity: {
+  customerKey?: string
+  uid?: string
+  phone?: string
+  email?: string
+}): Promise<CouponRedemption[]> {
+  if (
+    !identity.customerKey &&
+    !identity.uid &&
+    !identity.phone &&
+    !identity.email
+  ) {
+    return []
+  }
+
+  const [sbRes, ordersData] = await Promise.all([
+    fetchCustomerCouponRedemptionsFromSupabase(identity),
+    listOrders(),
+  ])
+
+  const merged = new Map<string, CouponRedemption>()
+  for (const r of sbRes.redemptions) {
+    const k = `${r.code.toUpperCase()}::${r.orderId}`
+    merged.set(k, r)
+  }
+
+  for (const o of ordersData.orders) {
+    if (!o.couponCode || !REDEEMED_ORDER_STATUSES.has(o.orderStatus)) continue
+    if (!orderMatchesIdentityForCoupon(o, identity)) continue
+    const code = o.couponCode.trim().toUpperCase()
+    const k = `${code}::${o.orderId}`
+    if (!merged.has(k)) {
+      merged.set(k, {
+        code,
+        orderId: o.orderId,
+        redeemedAt: o.advancePaidAt || o.createdAt || o.updatedAt,
+        discountAmount: o.couponDiscount,
+        orderTotal: o.finalTotal,
+      })
+    }
+  }
+
+  return Array.from(merged.values()).sort(
+    (a, b) =>
+      new Date(b.redeemedAt).getTime() - new Date(a.redeemedAt).getTime()
+  )
+}
+
 export async function computeServerQuote({
   items,
   couponCode,
   pinCode,
   paymentMode,
+  customer,
 }: {
   items: Array<{
     slug: string
@@ -497,19 +601,49 @@ export async function computeServerQuote({
   couponCode?: string | null
   pinCode?: string | null
   paymentMode: "ONLINE" | "COD"
+  customer?: {
+    customerKey?: string
+    uid?: string
+    phone?: string
+    email?: string
+  } | null
 }) {
   const [resolvedItems, settings] = await Promise.all([
     resolveServerItems(items),
     getPaymentChargeSettings(),
   ])
 
-  const breakdown = calculateOrderBreakdown({
+  let breakdown = calculateOrderBreakdown({
     items: resolvedItems,
     couponCode,
     pinCode,
     paymentMode,
     settings,
   })
+
+  if (couponCode?.trim() && breakdown.appliedCouponCode && customer) {
+    const redemptions = await listMergedCustomerCouponRedemptions(customer)
+    const validation = await validateCouponUsageForCustomer({
+      couponCode: breakdown.appliedCouponCode,
+      coupons: settings.coupons || [],
+      subtotalRupees: breakdown.subtotalAfterProductDiscount,
+      customer,
+      redemptions,
+    })
+    if (!validation.ok) {
+      const stripped = calculateOrderBreakdown({
+        items: resolvedItems,
+        couponCode: null,
+        pinCode,
+        paymentMode,
+        settings,
+      })
+      breakdown = {
+        ...stripped,
+        couponMessage: validation.error,
+      }
+    }
+  }
 
   return { resolvedItems, settings, breakdown }
 }
@@ -572,6 +706,12 @@ export async function createPendingOrder({
       couponCode,
       pinCode,
       paymentMode,
+      customer: {
+        customerKey,
+        uid: customer.uid,
+        phone: customer.phone,
+        email: customer.email,
+      },
     }),
     useWallet
       ? pullCustomerProfileFromExternalDbs({
@@ -582,6 +722,13 @@ export async function createPendingOrder({
         })
       : Promise.resolve(null),
   ])
+
+  if (couponCode?.trim() && !breakdown.appliedCouponCode) {
+    throw new Error(
+      breakdown.couponMessage ||
+        `Coupon "${couponCode.trim().toUpperCase()}" is invalid or cannot be applied.`
+    )
+  }
 
   if (!breakdown.deliveryAvailable) {
     throw new Error(
@@ -832,6 +979,26 @@ export async function createPendingOrder({
         note: customer.note?.trim() || undefined,
       },
       refundRecord: null,
+    }
+
+    if (order.orderStatus === "CONFIRMED" && order.couponCode) {
+      const atomicRedeem = await redeemCouponAtomicallyInSupabase({
+        couponCode: order.couponCode,
+        orderId: order.orderId,
+        customerKey: order.customerKey,
+        customerUid: order.customer.uid,
+        customerName: order.customer.name,
+        customerPhone: order.customer.phone,
+        customerEmail: order.customer.email,
+        subtotalAmount: order.priceSnapshot.subtotalAfterProductDiscount,
+        discountAmount: order.couponDiscount,
+        orderTotal: order.finalTotal,
+      })
+      if (!atomicRedeem.ok) {
+        throw new Error(
+          atomicRedeem.error || "Coupon is no longer eligible for this order."
+        )
+      }
     }
 
     store.orders.unshift(order)
@@ -1180,6 +1347,32 @@ export async function verifyAndProcessPayment({
             updatedCustomer = cust
           }
         }
+      }
+    }
+
+    if (order.couponCode) {
+      const atomicRedeem = await redeemCouponAtomicallyInSupabase({
+        couponCode: order.couponCode,
+        orderId: order.orderId,
+        customerKey: order.customerKey,
+        customerUid: order.customer.uid,
+        customerName: order.customer.name,
+        customerPhone: order.customer.phone,
+        customerEmail: order.customer.email,
+        subtotalAmount: order.priceSnapshot.subtotalAfterProductDiscount,
+        discountAmount: order.couponDiscount,
+        orderTotal: order.finalTotal,
+      })
+      if (!atomicRedeem.ok && verifiedBy !== "PAYTM_GATEWAY") {
+        throw new Error(
+          atomicRedeem.error || "Coupon usage limit reached or coupon is no longer valid."
+        )
+      }
+      if (!atomicRedeem.ok) {
+        console.warn(
+          "[verifyAndProcessPayment] Coupon atomic redeem warning for gateway order:",
+          atomicRedeem.error
+        )
       }
     }
 
@@ -1566,6 +1759,9 @@ export async function cancelAndRefundOrder({
     result.updatedCustomer
       ? syncCustomerProfileToExternalDbs(result.updatedCustomer)
       : Promise.resolve(),
+    result.order.couponCode
+      ? releaseCouponRedemptionInSupabase(result.order.orderId)
+      : Promise.resolve(),
   ])
   return result
 }
@@ -1745,8 +1941,8 @@ export async function upsertCustomerProfileWithStatus(input: {
 
   const fallbackKey =
     phone10 ||
-    (cleanEmail ? sanitizeDbKey(cleanEmail) : "") ||
     (cleanUid ? sanitizeDbKey(cleanUid) : "") ||
+    (cleanEmail ? sanitizeDbKey(cleanEmail) : "") ||
     sanitizeDbKey(cleanName)
 
   const remoteCustomer = await pullCustomerProfileFromExternalDbs({
@@ -1885,10 +2081,10 @@ export async function listCustomerProfilesWithMeta(): Promise<{
     }),
   ])
 
-  if (pulledCustomers.changed || pulledOrders.changed) {
+  if ((pulledCustomers.supabaseOk && pulledCustomers.changed) || pulledOrders.changed) {
     await withStoreLock(async () => {
       const latest = await readStore()
-      if (pulledCustomers.changed) {
+      if (pulledCustomers.supabaseOk && pulledCustomers.changed) {
         latest.customers = pulledCustomers.customers
       }
       if (pulledOrders.changed) {
@@ -1961,6 +2157,15 @@ export async function setCustomerBlockedStatus(
   }
   const nowIso = new Date().toISOString()
 
+  const sbRes = await updateSupabaseCustomerBlocked(cleanKey, blocked)
+  if (!sbRes.ok) {
+    return {
+      ok: false,
+      supabaseOk: false,
+      supabaseError: sbRes.error || "Customer not found in Supabase.",
+    }
+  }
+
   const updatedLocal = await withStoreLock(async () => {
     const store = await readStore()
     const idx = store.customers.findIndex((c) => c.key === cleanKey)
@@ -1976,15 +2181,73 @@ export async function setCustomerBlockedStatus(
     return next
   })
 
-  const sbRes = await updateSupabaseCustomerBlocked(cleanKey, blocked)
-  if (updatedLocal) {
-    await syncCustomerProfileToExternalDbs(updatedLocal).catch(() => {})
+  return {
+    ok: true,
+    customer: updatedLocal,
+    supabaseOk: true,
+  }
+}
+
+export async function deleteCustomerProfile(identity: {
+  key: string
+  phone?: string
+  email?: string
+  uid?: string
+}): Promise<{
+  ok: boolean
+  deletedCount: number
+  supabaseOk: boolean
+  supabaseError?: string
+}> {
+  const cleanKey = String(identity.key || "").trim()
+  const cleanPhone = normalizePhone10(identity.phone)
+  const cleanEmail = String(identity.email || "").trim().toLowerCase()
+  const cleanUid = String(identity.uid || "").trim()
+
+  if (!cleanKey && !cleanPhone && !cleanEmail && !cleanUid) {
+    return {
+      ok: false,
+      deletedCount: 0,
+      supabaseOk: false,
+      supabaseError: "Customer key or phone is required.",
+    }
   }
 
+  // Delete in Supabase first and wait for confirmation before touching local store
+  const sbRes = await deleteSupabaseCustomer({
+    key: cleanKey,
+    phone: cleanPhone || identity.phone,
+    email: cleanEmail || undefined,
+    uid: cleanUid || undefined,
+  })
+
+  if (!sbRes.ok) {
+    return {
+      ok: false,
+      deletedCount: sbRes.deletedCount,
+      supabaseOk: false,
+      supabaseError: sbRes.error || "Failed to delete customer from Supabase.",
+    }
+  }
+
+  await withStoreLock(async () => {
+    const store = await readStore()
+    const before = store.customers.length
+    store.customers = store.customers.filter((c) => {
+      if (cleanKey && c.key === cleanKey) return false
+      if (cleanUid && c.uid === cleanUid) return false
+      if (cleanEmail && c.email?.toLowerCase() === cleanEmail) return false
+      if (cleanPhone && normalizePhone10(c.phone) === cleanPhone) return false
+      return true
+    })
+    if (store.customers.length !== before) {
+      await writeStore(store)
+    }
+  })
+
   return {
-    ok: Boolean(updatedLocal || sbRes.ok),
-    customer: updatedLocal,
-    supabaseOk: sbRes.ok,
-    supabaseError: sbRes.error,
+    ok: true,
+    deletedCount: sbRes.deletedCount,
+    supabaseOk: true,
   }
 }

@@ -120,6 +120,8 @@ type AppContextValue = {
   authSession: AuthSession | null
   isAuthenticated: boolean
   supabaseVerified: boolean
+  supabaseSyncError: string | null
+  markSupabaseSynced: (verified: boolean, error?: string | null) => void
   hydrated: boolean
   onboardingSeen: boolean
   markOnboardingSeen: () => void
@@ -135,6 +137,7 @@ type AppContextValue = {
     phone?: string
     email?: string
     photoUrl?: string
+    skipAutoSync?: boolean
   }) => void
   signOutAccount: () => Promise<void>
   clearGuestData: () => void
@@ -181,7 +184,7 @@ const DEFAULT_PROFILE: UserProfile = {
   phone: "",
   email: "",
   authProvider: "guest",
-  address: "Bahanada, Khunta, Mayurbhanj",
+  address: "",
   isMember: true,
 }
 
@@ -239,9 +242,38 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [walletBalance, setWalletBalance] = useState<number>(0)
   const [walletTransactions, setWalletTransactions] = useState<WalletTransaction[]>([])
   const [supabaseVerified, setSupabaseVerified] = useState(false)
+  const [supabaseSyncError, setSupabaseSyncError] = useState<string | null>(null)
   const [hydrated, setHydrated] = useState(false)
   const lastSyncedProfileKeyRef = useRef<string>("")
   const clearAddressesRef = useRef<boolean>(false)
+  const pendingExplicitSyncRef = useRef<boolean>(false)
+  const lastVerifiedAtRef = useRef<number>(0)
+  const didInitialVerifyRef = useRef<boolean>(false)
+  const profileRef = useRef<UserProfile>(DEFAULT_PROFILE)
+  const authSessionRef = useRef<AuthSession | null>(null)
+  const syncProfilePayloadRef = useRef<
+    (
+      targetProfile: UserProfile,
+      targetSession: AuthSession | null,
+      options?: { force?: boolean }
+    ) => Promise<{ ok: boolean; error?: string }>
+  >(async () => ({ ok: true }))
+  profileRef.current = profile
+  authSessionRef.current = authSession
+
+  const markSupabaseSynced = useCallback(
+    (verified: boolean, error?: string | null) => {
+      if (verified) {
+        lastVerifiedAtRef.current = Date.now()
+        setSupabaseVerified(true)
+        setSupabaseSyncError(null)
+      } else {
+        setSupabaseVerified(false)
+        setSupabaseSyncError(error ?? null)
+      }
+    },
+    []
+  )
 
   const [cartOpen, setCartOpen] = useState(false)
   const [checkoutItems, setCheckoutItems] = useState<CartItem[] | null>(null)
@@ -552,7 +584,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         return { ok: true }
       }
       lastSyncedProfileKeyRef.current = fingerprint
-      setSupabaseVerified(false)
+      setSupabaseSyncError(null)
       const allowClearAddresses = clearAddressesRef.current
 
       const payload = {
@@ -576,10 +608,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const phone10 = digits.length >= 10 ? digits.slice(-10) : digits
       const customerKey =
         phone10 ||
+        cleanUid ||
         (cleanEmail
           ? cleanEmail.toLowerCase().replace(/[.#$\[\]/]/g, "_").slice(0, 120)
           : "") ||
-        cleanUid ||
         cleanName.toLowerCase().replace(/[^a-z0-9]+/g, "_")
 
       let apiOk = false
@@ -641,8 +673,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           )
         } else if (sbRes.fullSynced !== false && sbRes.data) {
           sbOk = true
+        } else if (sbRes.error) {
+          lastError = sbRes.error
+          console.error(
+            "[ProfileSync] Supabase extended online_customers sync failed:",
+            sbRes.error
+          )
         }
       } catch (err) {
+        const errMsg =
+          err instanceof Error ? err.message : "Supabase sync exception."
+        lastError = lastError || errMsg
         console.error(
           "[ProfileSync] Exception during Supabase online_customers upsert:",
           err
@@ -652,29 +693,45 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (lastSyncedProfileKeyRef.current === fingerprint) {
         if (sbOk || apiSbOk) {
           clearAddressesRef.current = false
-          setSupabaseVerified(true)
+          markSupabaseSynced(true)
           return { ok: true }
         }
-        setSupabaseVerified(false)
+        const finalError =
+          lastError || "Could not save profile to Supabase database."
+        markSupabaseSynced(false, finalError)
         lastSyncedProfileKeyRef.current = ""
         return {
           ok: false,
-          error: lastError || "Could not save profile to Supabase database.",
+          error: finalError,
         }
       }
 
       return { ok: sbOk || apiSbOk, error: lastError }
     },
-    [savedAddresses, garmentSizes, refundPreference, appLanguage, notificationPrefs]
+    [
+      savedAddresses,
+      garmentSizes,
+      refundPreference,
+      appLanguage,
+      notificationPrefs,
+      markSupabaseSynced,
+    ]
   )
+  syncProfilePayloadRef.current = syncProfilePayload
 
   useEffect(() => {
     if (!hydrated || !authSession?.isAuthenticated) {
       if (!authSession?.isAuthenticated) {
         lastSyncedProfileKeyRef.current = ""
+        pendingExplicitSyncRef.current = false
       }
       return
     }
+
+    // Never auto-upsert stale localStorage profile back to Supabase on mount/refresh.
+    // Only sync when the user explicitly modifies their profile, addresses, or preferences.
+    if (!pendingExplicitSyncRef.current) return
+    pendingExplicitSyncRef.current = false
 
     void syncProfilePayload(profile, authSession)
   }, [
@@ -684,12 +741,49 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     syncProfilePayload,
   ])
 
+  // On initial mount/hydration only, verify a restored local session against Supabase
+  // online_customers without resurrecting a deleted customer row.
   useEffect(() => {
-    const unsubscribe = subscribeSupabaseAuth((session) => {
+    if (!hydrated || !authSession?.isAuthenticated || didInitialVerifyRef.current) {
+      return
+    }
+    didInitialVerifyRef.current = true
+    let active = true
+    void fetchSupabaseCustomerByIdentity({
+      uid: profile.uid || authSession.uid,
+      email: profile.email || authSession.email,
+      phone: profile.phone || authSession.phone,
+    }).then((remote) => {
+      if (!active) return
+      if (Date.now() - lastVerifiedAtRef.current < 4000) return
+      setSupabaseVerified(Boolean(remote))
+    })
+    return () => {
+      active = false
+    }
+  }, [
+    hydrated,
+    authSession?.isAuthenticated,
+    authSession?.uid,
+    authSession?.email,
+    authSession?.phone,
+    profile.uid,
+    profile.email,
+    profile.phone,
+  ])
+
+  useEffect(() => {
+    const unsubscribe = subscribeSupabaseAuth((session, event) => {
       const sbUser = extractSupabaseUserProfile(session?.user)
       if (!sbUser) return
 
-      setAuthSession({
+      let oauthPending = false
+      try {
+        oauthPending = sessionStorage.getItem("kb_oauth_pending") === "1"
+        if (oauthPending) sessionStorage.removeItem("kb_oauth_pending")
+      } catch {}
+
+      const nextSession: AuthSession = {
         isAuthenticated: true,
         provider: "google",
         uid: sbUser.uid,
@@ -698,7 +792,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         email: sbUser.email,
         photoUrl: sbUser.photoUrl,
         signedInAt: new Date().toISOString(),
-      })
+      }
+      setAuthSession(nextSession)
       setOnboardingSeen(true)
       try {
         localStorage.setItem("kb_onboarding_seen", "true")
@@ -720,6 +815,29 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         email: sbUser.email,
         phone: sbUser.phone,
       }).then((remote) => {
+        if (remote) {
+          markSupabaseSynced(true)
+        } else if (oauthPending || event === "SIGNED_IN") {
+          const currentProfile = profileRef.current
+          const targetProfile: UserProfile = {
+            ...currentProfile,
+            uid: sbUser.uid,
+            authProvider: "google",
+            name:
+              currentProfile.name === "Guest User"
+                ? sbUser.name
+                : currentProfile.name || sbUser.name,
+            phone: currentProfile.phone || sbUser.phone,
+            email: sbUser.email || currentProfile.email,
+            photoUrl: sbUser.photoUrl || currentProfile.photoUrl,
+          }
+          void syncProfilePayloadRef.current(targetProfile, nextSession, {
+            force: true,
+          })
+          return
+        } else if (Date.now() - lastVerifiedAtRef.current >= 4000) {
+          setSupabaseVerified(false)
+        }
         if (!remote) return
         const remoteName = remote.name?.trim()
         const validRemoteName =
@@ -887,6 +1005,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         email: nextEmail,
         phone: nextPhone,
       }).then((remote) => {
+        if (remote) {
+          markSupabaseSynced(true)
+        } else if (Date.now() - lastVerifiedAtRef.current >= 4000) {
+          setSupabaseVerified(false)
+        }
         if (!remote) return
         const remoteName = remote.name?.trim()
         const validRemoteName =
@@ -967,6 +1090,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
 
     clearAddressesRef.current = false
+    pendingExplicitSyncRef.current = Boolean(authSession?.isAuthenticated)
     setSavedAddresses((prev) => {
       const base = shouldBeDefault
         ? prev.map((a) => ({ ...a, isDefault: false }))
@@ -1022,6 +1146,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
 
     clearAddressesRef.current = false
+    pendingExplicitSyncRef.current = Boolean(authSession?.isAuthenticated)
     setSavedAddresses(updatedAddresses)
     const selectedAddress = updatedAddresses.find((address) => address.isDefault)
     if (selectedAddress) syncProfileFromAddress(selectedAddress)
@@ -1045,11 +1170,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const activeDefault = filtered.find((a) => a.isDefault)
       if (activeDefault) syncProfileFromAddress(activeDefault)
     }
+    pendingExplicitSyncRef.current = Boolean(authSession?.isAuthenticated)
     setSavedAddresses(filtered)
   }
 
   const setDefaultAddress = (id: string) => {
     clearAddressesRef.current = false
+    pendingExplicitSyncRef.current = Boolean(authSession?.isAuthenticated)
     const updatedAddresses = savedAddresses.map((address) => ({
       ...address,
       isDefault: address.id === id,
@@ -1128,9 +1255,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }
 
   const syncProfileNow = useCallback(async () => {
-    if (!authSession?.isAuthenticated) return { ok: true }
-    return syncProfilePayload(profile, authSession, { force: true })
-  }, [authSession, profile, syncProfilePayload])
+    const activeSession = authSessionRef.current
+    const activeProfile = profileRef.current
+    if (!activeSession?.isAuthenticated) return { ok: true }
+    return syncProfilePayload(activeProfile, activeSession, { force: true })
+  }, [syncProfilePayload])
 
   const signInAccount = (input: {
     provider: "phone" | "google"
@@ -1139,12 +1268,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     phone?: string
     email?: string
     photoUrl?: string
+    skipAutoSync?: boolean
   }) => {
     const cleanName = input.name.trim() || "Kherwal Member"
     const cleanPhone = (input.phone || "").trim()
     const cleanEmail = (input.email || "").trim()
     const cleanPhoto = (input.photoUrl || "").trim()
-    setAuthSession({
+    const nextSession: AuthSession = {
       isAuthenticated: true,
       provider: input.provider,
       uid: input.uid,
@@ -1153,20 +1283,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       email: cleanEmail || undefined,
       photoUrl: cleanPhoto || undefined,
       signedInAt: new Date().toISOString(),
-    })
+    }
+    const nextProfile: UserProfile = {
+      ...profileRef.current,
+      uid: input.uid ?? profileRef.current.uid,
+      authProvider: input.provider,
+      name: cleanName,
+      phone: cleanPhone || profileRef.current.phone,
+      email: cleanEmail || profileRef.current.email,
+      photoUrl: cleanPhoto || profileRef.current.photoUrl,
+    }
+    authSessionRef.current = nextSession
+    profileRef.current = nextProfile
+    if (!input.skipAutoSync) {
+      pendingExplicitSyncRef.current = true
+    }
+    setAuthSession(nextSession)
     setOnboardingSeen(true)
     try {
       localStorage.setItem("kb_onboarding_seen", "true")
     } catch {}
-    setProfile((prev) => ({
-      ...prev,
-      uid: input.uid ?? prev.uid,
-      authProvider: input.provider,
-      name: cleanName,
-      phone: cleanPhone || prev.phone,
-      email: cleanEmail || prev.email,
-      photoUrl: cleanPhoto || prev.photoUrl,
-    }))
+    setProfile(nextProfile)
   }
 
   const markOnboardingSeen = useCallback(() => {
@@ -1253,18 +1390,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }
 
   const updateGarmentSizes = (next: Partial<GarmentSizes>) => {
+    pendingExplicitSyncRef.current = Boolean(authSession?.isAuthenticated)
     setGarmentSizes((prev) => ({ ...prev, ...next }))
   }
 
   const updateRefundPreference = (next: Partial<RefundPreference>) => {
+    pendingExplicitSyncRef.current = Boolean(authSession?.isAuthenticated)
     setRefundPreference((prev) => ({ ...prev, ...next }))
   }
 
   const setAppLanguage = (lang: AppLanguage) => {
+    pendingExplicitSyncRef.current = Boolean(authSession?.isAuthenticated)
     setAppLanguageState(lang)
   }
 
   const updateNotificationPrefs = (next: Partial<NotificationPreferences>) => {
+    pendingExplicitSyncRef.current = Boolean(authSession?.isAuthenticated)
     setNotificationPrefs((prev) => ({ ...prev, ...next }))
   }
 
@@ -1325,6 +1466,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         authSession,
         isAuthenticated: Boolean(authSession?.isAuthenticated),
         supabaseVerified,
+        supabaseSyncError,
+        markSupabaseSynced,
         hydrated,
         onboardingSeen,
         markOnboardingSeen,

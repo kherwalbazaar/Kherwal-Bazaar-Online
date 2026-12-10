@@ -19,7 +19,7 @@ export default async function NewArrivalsPage() {
         backHref="/"
       />
 
-      <div className="flex-1 bg-white rounded-t-[28px] px-4 pt-5 pb-24 shadow-[0_-4px_24px_rgba(23,59,101,0.08)]">
+      <div className="flex-1 bg-[#F3F6F9] rounded-t-[28px] px-4 pt-5 pb-24 shadow-[0_-4px_24px_rgba(23,59,101,0.08)]">
         {sortedProducts.length === 0 ? (
           <div className="text-center py-16">
             <p className="text-sm text-[#6B7280]">

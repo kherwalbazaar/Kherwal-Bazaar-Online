@@ -52,7 +52,7 @@ export default function FoundationPage() {
         backHref="/profile"
       />
 
-      <main className="flex-1 bg-white rounded-t-[28px] px-4 pt-5 pb-24 shadow-[0_-4px_24px_rgba(23,59,101,0.08)]">
+      <main className="flex-1 bg-[#F3F6F9] rounded-t-[28px] px-4 pt-5 pb-24 shadow-[0_-4px_24px_rgba(23,59,101,0.08)]">
         <div className="grid grid-cols-2 gap-3">
           {activities.map((a) => (
             <div

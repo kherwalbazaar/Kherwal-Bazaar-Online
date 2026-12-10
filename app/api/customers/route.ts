@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
 import {
+  deleteCustomerProfile,
   listCustomerProfilesWithMeta,
   setCustomerBlockedStatus,
   upsertCustomerProfileWithStatus,
@@ -9,6 +10,8 @@ import type { SavedAddress, StructuredAddress } from "@/lib/address"
 import type { AppLanguage } from "@/lib/profileTranslations"
 
 export const dynamic = "force-dynamic"
+export const revalidate = 0
+export const fetchCache = "force-no-store"
 
 export async function GET() {
   try {
@@ -19,7 +22,12 @@ export async function GET() {
         supabaseOk: result.supabaseOk,
         supabaseError: result.supabaseError,
       },
-      { status: 200, headers: { "Cache-Control": "no-store" } }
+      {
+        status: 200,
+        headers: {
+          "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+        },
+      }
     )
   } catch (err) {
     const message =
@@ -133,6 +141,55 @@ export async function PATCH(request: NextRequest) {
   } catch (err) {
     const message =
       err instanceof Error ? err.message : "Failed to update customer status"
+    return NextResponse.json({ error: message }, { status: 500 })
+  }
+}
+
+export async function DELETE(request: NextRequest) {
+  const denied = requireAdminRequest(request)
+  if (denied) return denied
+
+  try {
+    const body = (await request.json().catch(() => ({}))) as {
+      key?: string
+      phone?: string
+      email?: string
+      uid?: string
+    }
+    const keyParam = request.nextUrl.searchParams.get("key") || ""
+    const key = String(body?.key || keyParam || "").trim()
+    const phone = body?.phone ? String(body.phone).trim() : undefined
+    const email = body?.email ? String(body.email).trim() : undefined
+    const uid = body?.uid ? String(body.uid).trim() : undefined
+
+    if (!key && !phone && !email && !uid) {
+      return NextResponse.json(
+        { error: "Customer key or phone is required." },
+        { status: 400 }
+      )
+    }
+
+    const result = await deleteCustomerProfile({ key, phone, email, uid })
+    if (!result.ok || !result.supabaseOk) {
+      return NextResponse.json(
+        {
+          error:
+            result.supabaseError ||
+            "Failed to delete customer from Supabase online_customers.",
+        },
+        { status: 500 }
+      )
+    }
+
+    return NextResponse.json(result, {
+      status: 200,
+      headers: {
+        "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+      },
+    })
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : "Failed to delete customer profile"
     return NextResponse.json({ error: message }, { status: 500 })
   }
 }

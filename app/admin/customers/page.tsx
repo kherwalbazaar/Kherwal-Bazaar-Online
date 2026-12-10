@@ -17,6 +17,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   ShoppingBag,
+  Trash2,
   UserCheck,
   Users,
   Wallet,
@@ -91,6 +92,7 @@ export default function AdminCustomersPage() {
   const [selectedCustomer, setSelectedCustomer] =
     useState<OnlineCustomerProfileRecord | null>(null)
   const [updatingKey, setUpdatingKey] = useState<string | null>(null)
+  const [deletingKey, setDeletingKey] = useState<string | null>(null)
 
   const getAdminHeaders = () => {
     const email =
@@ -119,7 +121,7 @@ export default function AdminCustomersPage() {
       setSupabaseError(json?.supabaseError ? String(json.supabaseError) : null)
 
       setSelectedCustomer((prev) =>
-        prev ? list.find((c) => c.key === prev.key) || prev : null
+        prev ? list.find((c) => c.key === prev.key) || null : null
       )
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Failed to load customers")
@@ -164,6 +166,45 @@ export default function AdminCustomersPage() {
       )
     } finally {
       setUpdatingKey(null)
+    }
+  }
+
+  const handleDeleteCustomer = async (customer: OnlineCustomerProfileRecord) => {
+    const confirmed =
+      typeof window === "undefined"
+        ? true
+        : window.confirm(
+            `Permanently delete "${customer.name}" (${customer.phone || customer.email || customer.key}) from Supabase online_customers?`
+          )
+    if (!confirmed) return
+
+    setDeletingKey(customer.key)
+    setError(null)
+    try {
+      const res = await fetch("/api/customers", {
+        method: "DELETE",
+        headers: getAdminHeaders(),
+        cache: "no-store",
+        body: JSON.stringify({
+          key: customer.key,
+          phone: customer.phone,
+          email: customer.email,
+          uid: customer.uid,
+        }),
+      })
+      const json = await res.json().catch(() => null)
+      if (!res.ok || !json?.supabaseOk) {
+        throw new Error(json?.error || "Failed to delete customer from Supabase")
+      }
+      setCustomers((prev) => prev.filter((c) => c.key !== customer.key))
+      setSelectedCustomer((prev) => (prev?.key === customer.key ? null : prev))
+      await loadCustomers()
+    } catch (e: unknown) {
+      setError(
+        e instanceof Error ? e.message : "Failed to delete customer"
+      )
+    } finally {
+      setDeletingKey(null)
     }
   }
 
@@ -233,11 +274,11 @@ export default function AdminCustomersPage() {
               </span>
             ) : (
               <span
-                title={supabaseError || "Showing cached profiles"}
+                title={supabaseError || "Could not load online_customers from Supabase"}
                 className="inline-flex items-center gap-1 rounded-full bg-amber-100 text-amber-800 px-2.5 py-0.5 text-[11px] font-semibold"
               >
                 <ShieldAlert className="w-3.5 h-3.5" />
-                Local Cache
+                Supabase Offline
               </span>
             )}
           </div>
@@ -522,7 +563,7 @@ export default function AdminCustomersPage() {
                         </button>
                         <button
                           type="button"
-                          disabled={updatingKey === c.key}
+                          disabled={updatingKey === c.key || deletingKey === c.key}
                           onClick={() => void handleToggleBlock(c)}
                           className={`px-2.5 py-1.5 rounded-lg border font-semibold text-[11px] transition disabled:opacity-50 ${
                             c.blocked
@@ -535,6 +576,16 @@ export default function AdminCustomersPage() {
                             : c.blocked
                               ? "Unblock"
                               : "Block"}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={deletingKey === c.key || updatingKey === c.key}
+                          onClick={() => void handleDeleteCustomer(c)}
+                          title="Delete customer permanently"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold text-[11px] transition disabled:opacity-50"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          {deletingKey === c.key ? "..." : "Delete"}
                         </button>
                       </div>
                     </td>
@@ -783,17 +834,34 @@ export default function AdminCustomersPage() {
                 <div className="flex justify-end gap-2 pt-2 border-t">
                   <button
                     type="button"
-                    disabled={updatingKey === selectedCustomer.key}
+                    disabled={
+                      updatingKey === selectedCustomer.key ||
+                      deletingKey === selectedCustomer.key
+                    }
                     onClick={() => void handleToggleBlock(selectedCustomer)}
                     className={`px-4 py-2 rounded-lg font-semibold text-xs transition disabled:opacity-50 ${
                       selectedCustomer.blocked
                         ? "bg-[#087F5B] text-white hover:bg-[#066749]"
-                        : "bg-rose-600 text-white hover:bg-rose-700"
+                        : "bg-amber-600 text-white hover:bg-amber-700"
                     }`}
                   >
                     {selectedCustomer.blocked
                       ? "Unblock Customer"
                       : "Block Customer"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={
+                      deletingKey === selectedCustomer.key ||
+                      updatingKey === selectedCustomer.key
+                    }
+                    onClick={() => void handleDeleteCustomer(selectedCustomer)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-rose-600 text-white hover:bg-rose-700 font-semibold text-xs transition disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    {deletingKey === selectedCustomer.key
+                      ? "Deleting..."
+                      : "Delete Customer"}
                   </button>
                 </div>
               </div>

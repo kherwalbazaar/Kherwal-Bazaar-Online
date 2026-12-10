@@ -27,7 +27,7 @@ export default async function CategoryPage() {
     <div className="max-w-md mx-auto min-h-screen brand-header-bg shadow-xl flex flex-col">
       <MiniHeader title="All Categories" subtitle="Explore Kherwal Bazaar" backHref="/" />
 
-      <div className="flex-1 bg-white rounded-t-[28px] px-4 pt-5 pb-24 shadow-[0_-4px_24px_rgba(23,59,101,0.08)]">
+      <div className="flex-1 bg-[#F3F6F9] rounded-t-[28px] px-4 pt-5 pb-24 shadow-[0_-4px_24px_rgba(23,59,101,0.08)]">
         <div className="grid grid-cols-3 gap-2.5">
           {displayCategories.map((cat) => (
             <Link

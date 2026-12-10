@@ -41,6 +41,7 @@ export default function AdminPaymentSettingsPage() {
     minOrderAmount: 299,
     active: true,
     description: "",
+    expiresAt: "",
   })
 
   useEffect(() => {
@@ -144,6 +145,7 @@ export default function AdminPaymentSettingsPage() {
       minOrderAmount: 299,
       active: true,
       description: "",
+      expiresAt: "",
     })
   }
 
@@ -699,7 +701,7 @@ export default function AdminPaymentSettingsPage() {
       {/* Coupons Management */}
       <section className="bg-white rounded-xl border border-gray-200 p-5 space-y-3">
         <h2 className="font-semibold text-gray-900">Coupon Codes</h2>
-        <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 items-end">
+        <div className="grid grid-cols-2 sm:grid-cols-7 gap-2 items-end">
           <input
             type="text"
             placeholder="Code (e.g. SAVE10)"
@@ -758,6 +760,15 @@ export default function AdminPaymentSettingsPage() {
             }
             className="px-2.5 py-2 rounded-lg border border-gray-300 text-xs"
           />
+          <input
+            type="date"
+            title="Expiry date (optional)"
+            value={newCoupon.expiresAt || ""}
+            onChange={(e) =>
+              setNewCoupon({ ...newCoupon, expiresAt: e.target.value })
+            }
+            className="px-2.5 py-2 rounded-lg border border-gray-300 text-xs"
+          />
           <button
             type="button"
             onClick={addCoupon}
@@ -775,6 +786,7 @@ export default function AdminPaymentSettingsPage() {
                 <th className="p-2 text-left">Type</th>
                 <th className="p-2 text-left">Value</th>
                 <th className="p-2 text-left">Min Order</th>
+                <th className="p-2 text-left">Expires</th>
                 <th className="p-2 text-left">Active</th>
                 <th className="p-2 text-right">Action</th>
               </tr>
@@ -788,6 +800,23 @@ export default function AdminPaymentSettingsPage() {
                     {c.type === "FLAT" ? `₹${c.value}` : `${c.value}%`}
                   </td>
                   <td className="p-2">₹{c.minOrderAmount || 0}</td>
+                  <td className="p-2">
+                    <input
+                      type="date"
+                      value={(c.expiresAt || "").slice(0, 10)}
+                      onChange={(e) =>
+                        setSettings((prev) => ({
+                          ...prev,
+                          coupons: prev.coupons.map((item) =>
+                            item.code === c.code
+                              ? { ...item, expiresAt: e.target.value }
+                              : item
+                          ),
+                        }))
+                      }
+                      className="rounded border border-gray-200 px-1 py-0.5 text-[11px]"
+                    />
+                  </td>
                   <td className="p-2">
                     <input
                       type="checkbox"

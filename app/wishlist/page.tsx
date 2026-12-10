@@ -21,7 +21,7 @@ export default function WishlistPage() {
       </div>
 
       {/* White Rounded Sheet */}
-      <div className="flex-1 bg-white rounded-t-[28px] px-4 pt-5 pb-28 shadow-[0_-4px_24px_rgba(23,59,101,0.08)]">
+      <div className="flex-1 bg-[#F3F6F9] rounded-t-[28px] px-4 pt-5 pb-28 shadow-[0_-4px_24px_rgba(23,59,101,0.08)]">
         {wishlist.length === 0 ? (
           <div className="py-16 text-center space-y-3">
             <div className="w-16 h-16 mx-auto rounded-full bg-[#F3F6F9] text-[#173B65] flex items-center justify-center">

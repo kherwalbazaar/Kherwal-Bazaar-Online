@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 
 const ALLOWED_ADMINS = new Set(
   [
+    "admin@kherwalbazaar.com",
     "admin@kherwalbazaar.in",
     "balakramtudu1993@gmail.com",
     process.env.NEXT_PUBLIC_ADMIN_EMAIL || "",

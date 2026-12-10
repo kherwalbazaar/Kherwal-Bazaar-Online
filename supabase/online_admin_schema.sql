@@ -417,7 +417,14 @@ DROP POLICY IF EXISTS "Allow full access" ON public.online_gallery;
 CREATE POLICY "Allow full access" ON public.online_gallery FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
 
 DROP POLICY IF EXISTS "Allow full access" ON public.online_customers;
-CREATE POLICY "Allow full access" ON public.online_customers FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
+DROP POLICY IF EXISTS "online_customers_select_policy" ON public.online_customers;
+DROP POLICY IF EXISTS "online_customers_insert_policy" ON public.online_customers;
+DROP POLICY IF EXISTS "online_customers_update_policy" ON public.online_customers;
+DROP POLICY IF EXISTS "online_customers_delete_policy" ON public.online_customers;
+CREATE POLICY "online_customers_select_policy" ON public.online_customers FOR SELECT TO anon, authenticated USING (true);
+CREATE POLICY "online_customers_insert_policy" ON public.online_customers FOR INSERT TO anon, authenticated WITH CHECK (true);
+CREATE POLICY "online_customers_update_policy" ON public.online_customers FOR UPDATE TO anon, authenticated USING (true) WITH CHECK (true);
+CREATE POLICY "online_customers_delete_policy" ON public.online_customers FOR DELETE TO anon, authenticated USING (true);
 
 DROP POLICY IF EXISTS "Allow full access" ON public.payment_charge_settings;
 CREATE POLICY "Allow full access" ON public.payment_charge_settings FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
@@ -674,3 +681,56 @@ $$;
 
 REVOKE ALL ON FUNCTION public.change_admin_password(TEXT, TEXT, TEXT) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.change_admin_password(TEXT, TEXT, TEXT) TO anon, authenticated;
+
+
+-- =============================================================================
+-- 10. Online Coupon Management & Atomic Redemption History
+-- =============================================================================
+CREATE TABLE IF NOT EXISTS public.online_coupons (
+  id TEXT PRIMARY KEY,
+  code TEXT NOT NULL UNIQUE,
+  discount_type TEXT NOT NULL DEFAULT 'PERCENT' CHECK (discount_type IN ('PERCENT', 'FLAT')),
+  discount_value NUMERIC NOT NULL DEFAULT 0 CHECK (discount_value >= 0),
+  min_order_amount NUMERIC NOT NULL DEFAULT 0 CHECK (min_order_amount >= 0),
+  max_discount_amount NUMERIC CHECK (max_discount_amount IS NULL OR max_discount_amount >= 0),
+  start_date TEXT,
+  expiry_date TEXT,
+  usage_limit INTEGER CHECK (usage_limit IS NULL OR usage_limit >= 1),
+  per_customer_limit INTEGER NOT NULL DEFAULT 1 CHECK (per_customer_limit >= 1),
+  used_count INTEGER NOT NULL DEFAULT 0 CHECK (used_count >= 0),
+  description TEXT NOT NULL DEFAULT '',
+  is_active BOOLEAN NOT NULL DEFAULT true,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.online_coupon_redemptions (
+  id TEXT PRIMARY KEY,
+  coupon_id TEXT NOT NULL REFERENCES public.online_coupons(id) ON DELETE CASCADE,
+  coupon_code TEXT NOT NULL,
+  order_id TEXT NOT NULL,
+  customer_key TEXT NOT NULL DEFAULT '',
+  customer_uid TEXT NOT NULL DEFAULT '',
+  customer_name TEXT NOT NULL DEFAULT '',
+  customer_phone TEXT NOT NULL DEFAULT '',
+  customer_email TEXT NOT NULL DEFAULT '',
+  discount_amount NUMERIC NOT NULL DEFAULT 0,
+  order_total NUMERIC NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'APPLIED' CHECK (status IN ('APPLIED', 'CANCELLED')),
+  redeemed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  released_at TIMESTAMPTZ,
+  UNIQUE (coupon_id, order_id)
+);
+
+REVOKE ALL ON public.online_coupons FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON public.online_coupons TO anon, authenticated;
+ALTER TABLE public.online_coupons ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "online_coupons_public_select" ON public.online_coupons;
+CREATE POLICY "online_coupons_public_select"
+  ON public.online_coupons
+  FOR SELECT
+  TO anon, authenticated
+  USING (true);
+
+REVOKE ALL ON public.online_coupon_redemptions FROM PUBLIC, anon, authenticated;
+ALTER TABLE public.online_coupon_redemptions ENABLE ROW LEVEL SECURITY;

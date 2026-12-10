@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from "next/server"
 import { createPendingOrder, listOrders } from "@/lib/server/commerceStore"
 
+export const dynamic = "force-dynamic"
+export const revalidate = 0
+
 export async function GET(req: NextRequest) {
   try {
     const idsParam = req.nextUrl.searchParams.get("ids")

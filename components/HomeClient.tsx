@@ -122,7 +122,7 @@ export default function HomeClient({
       </div>
 
       {/* White Rounded Content Sheet */}
-      <div className="flex-1 bg-white rounded-t-[28px] px-4 pt-5 pb-28 shadow-[0_-4px_24px_rgba(23,59,101,0.08)]">
+      <div className="flex-1 bg-[#F3F6F9] rounded-t-[28px] px-4 pt-5 pb-28 shadow-[0_-4px_24px_rgba(23,59,101,0.08)]">
         {/* 4 Quick Category Squares */}
         <div className="grid grid-cols-4 gap-3 mb-5">
           {quickShortcuts.map((item) => {

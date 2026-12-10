@@ -69,12 +69,12 @@ export default async function BazaarHubPage() {
 
         <div className="grid grid-cols-2 gap-3">
           <Link
-            href="/new-arrivals"
+            href="/coupons"
             className="bg-white rounded-xl py-3 px-3 shadow-sm border border-[#E5E7EB] flex items-center justify-center gap-2 hover:bg-[#F3F6F9] transition"
           >
             <BadgePercent className="w-5 h-5 text-[#087F5B] shrink-0" />
             <span className="text-xs font-semibold text-[#252B35]">
-              Monthly Promo
+              My Coupon Code
             </span>
           </Link>
 
@@ -91,7 +91,7 @@ export default async function BazaarHubPage() {
       </div>
 
       {/* White Rounded Sheet with 3-Column Category Grid */}
-      <div className="flex-1 bg-white rounded-t-[28px] px-4 pt-5 pb-24 shadow-[0_-4px_24px_rgba(23,59,101,0.08)]">
+      <div className="flex-1 bg-[#F3F6F9] rounded-t-[28px] px-4 pt-5 pb-24 shadow-[0_-4px_24px_rgba(23,59,101,0.08)]">
         <div className="flex items-center justify-between mb-3">
           <h2 className="text-base font-bold text-[#252B35]">
             Bazaar Categories

@@ -13,6 +13,7 @@ import {
   isSupabaseConfigured,
   signInWithSupabaseGoogle,
 } from "@/lib/supabaseClient"
+import { persistCustomerProfile } from "@/lib/supabaseService"
 
 function GoogleMark() {
   return (
@@ -46,6 +47,13 @@ export default function OnboardingAuthGate() {
     onboardingSeen,
     markOnboardingSeen,
     signInAccount,
+    markSupabaseSynced,
+    profile,
+    savedAddresses,
+    garmentSizes,
+    refundPreference,
+    appLanguage,
+    notificationPrefs,
     customerAuthSettings,
     authSettingsLoaded,
     setAuthDialogOpen,
@@ -97,14 +105,40 @@ export default function OnboardingAuthGate() {
       }
 
       const user = await signInWithGoogleAuth()
+      const cleanName = user.displayName || "Kherwal Member"
+      const cleanPhone = (user.phoneNumber || "").replace(/\D/g, "").slice(-10)
+      const cleanEmail = user.email || undefined
+      const cleanPhoto = getFirebaseUserPhotoUrl(user)
       signInAccount({
         provider: "google",
         uid: user.uid,
-        name: user.displayName || "Kherwal Member",
-        phone: user.phoneNumber || "",
-        email: user.email || undefined,
-        photoUrl: getFirebaseUserPhotoUrl(user),
+        name: cleanName,
+        phone: cleanPhone,
+        email: cleanEmail,
+        photoUrl: cleanPhoto,
+        skipAutoSync: true,
       })
+      const saved = await persistCustomerProfile({
+        key: cleanPhone || user.uid,
+        uid: user.uid,
+        name: cleanName,
+        phone: cleanPhone,
+        email: cleanEmail,
+        photoUrl: cleanPhoto,
+        authProvider: "google",
+        address: profile.address,
+        structuredAddress: profile.structuredAddress,
+        savedAddresses,
+        garmentSizes,
+        refundPreference,
+        appLanguage,
+        notificationPrefs,
+      })
+      markSupabaseSynced(saved.ok, saved.error)
+      if (!saved.ok) {
+        setError(saved.error || "Signed in, but could not save profile to Supabase.")
+        return
+      }
       markOnboardingSeen()
       if (pathname !== "/") {
         router.push("/")

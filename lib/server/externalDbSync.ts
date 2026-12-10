@@ -2,6 +2,7 @@ import type {
   PaymentAndChargeSettings,
 } from "@/lib/pricing"
 import { normalizeGuestName } from "@/lib/constants"
+import { fetchOnlineCouponsFromSupabase } from "./couponStore"
 import type {
   OnlineCustomerProfileRecord,
   PaymentTransactionRecord,
@@ -464,25 +465,19 @@ export async function pullCustomerProfilesFromExternalDbs(
   supabaseOk: boolean
   supabaseError?: string
 }> {
-  const localByKey = new Map<string, OnlineCustomerProfileRecord>()
-  for (const c of localCustomers) {
-    if (c?.key) localByKey.set(c.key, c)
-  }
-
   const sbRes = await supabaseSelectWithStatus<Record<string, unknown>>(
     "online_customers?select=*&order=updated_at.desc"
   )
 
-  // When Supabase online_customers responds cleanly, treat it as authoritative
-  // so deleted customers in Supabase are not resurrected from local JSON.
+  // Supabase online_customers is the single source of truth.
+  // Never merge with or fall back to local JSON/mock customers.
   if (sbRes.ok && Array.isArray(sbRes.data)) {
     const customerMap = new Map<string, OnlineCustomerProfileRecord>()
     for (const row of sbRes.data) {
       const mapped = mapSupabaseCustomerRow(row)
       if (!mapped.key) continue
       const existing = customerMap.get(mapped.key)
-      const localMatch = localByKey.get(mapped.key)
-      const merged = mergeCustomerRecords(existing || localMatch, mapped)
+      const merged = mergeCustomerRecords(existing, mapped)
       customerMap.set(mapped.key, merged)
     }
 
@@ -499,14 +494,10 @@ export async function pullCustomerProfilesFromExternalDbs(
     }
   }
 
-  const customers = Array.from(localByKey.values()).sort((a, b) =>
-    newerIso(b.updatedAt, a.updatedAt)
-  )
-
   return {
-    customers,
-    changed: false,
-    supabaseOk: sbRes.ok,
+    customers: [],
+    changed: localCustomers.length > 0,
+    supabaseOk: false,
     supabaseError: sbRes.error,
   }
 }
@@ -514,7 +505,7 @@ export async function pullCustomerProfilesFromExternalDbs(
 export async function updateSupabaseCustomerBlocked(
   key: string,
   blocked: boolean
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; updatedCount?: number; error?: string }> {
   const sb = getSupabaseConfig()
   const nowIso = new Date().toISOString()
   const controller = new AbortController()
@@ -528,13 +519,14 @@ export async function updateSupabaseCustomerBlocked(
           "Content-Type": "application/json",
           apikey: sb.key,
           Authorization: `Bearer ${sb.key}`,
-          Prefer: "return=minimal",
+          Prefer: "return=representation",
         },
         body: JSON.stringify({
           blocked,
           blocked_at: blocked ? nowIso : null,
           updated_at: nowIso,
         }),
+        cache: "no-store",
         signal: controller.signal,
       }
     )
@@ -542,10 +534,162 @@ export async function updateSupabaseCustomerBlocked(
       const errText = await res.text().catch(() => "")
       return { ok: false, error: errText || `HTTP ${res.status}` }
     }
-    return { ok: true }
+    const rows = (await res.json().catch(() => [])) as unknown[]
+    return { ok: Array.isArray(rows) && rows.length > 0, updatedCount: rows.length }
   } catch (err) {
     return {
       ok: false,
+      error: err instanceof Error ? err.message : "Network error",
+    }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+export async function deleteSupabaseCustomer(identity: {
+  key: string
+  phone?: string
+  email?: string
+  uid?: string
+}): Promise<{ ok: boolean; deletedCount: number; error?: string }> {
+  const sb = getSupabaseConfig()
+  const cleanKey = String(identity.key || "").trim()
+  const cleanPhone10 = String(identity.phone || "").replace(/\D/g, "").slice(-10)
+  const cleanEmail = String(identity.email || "").trim().toLowerCase()
+  const cleanUid = String(identity.uid || "").trim()
+
+  if (!cleanKey && !cleanPhone10 && !cleanEmail && !cleanUid) {
+    return { ok: false, deletedCount: 0, error: "Customer key or phone is required." }
+  }
+
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 8000)
+  try {
+    const headers = {
+      apikey: sb.key,
+      Authorization: `Bearer ${sb.key}`,
+      Prefer: "return=representation",
+    }
+
+    const keysToDelete = Array.from(
+      new Set([cleanKey, cleanPhone10].filter(Boolean))
+    )
+    let deletedCount = 0
+
+    for (const k of keysToDelete) {
+      const res = await fetch(
+        `${sb.url}/rest/v1/online_customers?phone_or_key=eq.${encodeURIComponent(k)}`,
+        {
+          method: "DELETE",
+          headers,
+          cache: "no-store",
+          signal: controller.signal,
+        }
+      )
+      if (!res.ok) {
+        const errText = await res.text().catch(() => "")
+        return {
+          ok: false,
+          deletedCount,
+          error: errText || `Supabase DELETE failed (HTTP ${res.status})`,
+        }
+      }
+      const deletedRows = (await res.json().catch(() => [])) as unknown[]
+      if (Array.isArray(deletedRows)) deletedCount += deletedRows.length
+    }
+
+    if (cleanPhone10) {
+      const res = await fetch(
+        `${sb.url}/rest/v1/online_customers?phone=eq.${encodeURIComponent(cleanPhone10)}`,
+        {
+          method: "DELETE",
+          headers,
+          cache: "no-store",
+          signal: controller.signal,
+        }
+      )
+      if (!res.ok) {
+        const errText = await res.text().catch(() => "")
+        return {
+          ok: false,
+          deletedCount,
+          error: errText || `Supabase DELETE by phone failed (HTTP ${res.status})`,
+        }
+      }
+      const deletedRows = (await res.json().catch(() => [])) as unknown[]
+      if (Array.isArray(deletedRows)) deletedCount += deletedRows.length
+    }
+
+    if (cleanUid) {
+      const res = await fetch(
+        `${sb.url}/rest/v1/online_customers?uid=eq.${encodeURIComponent(cleanUid)}`,
+        {
+          method: "DELETE",
+          headers,
+          cache: "no-store",
+          signal: controller.signal,
+        }
+      )
+      if (!res.ok) {
+        const errText = await res.text().catch(() => "")
+        return {
+          ok: false,
+          deletedCount,
+          error: errText || `Supabase DELETE by uid failed (HTTP ${res.status})`,
+        }
+      }
+      const deletedRows = (await res.json().catch(() => [])) as unknown[]
+      if (Array.isArray(deletedRows)) deletedCount += deletedRows.length
+    }
+
+    if (cleanEmail) {
+      const res = await fetch(
+        `${sb.url}/rest/v1/online_customers?email=eq.${encodeURIComponent(cleanEmail)}`,
+        {
+          method: "DELETE",
+          headers,
+          cache: "no-store",
+          signal: controller.signal,
+        }
+      )
+      if (!res.ok) {
+        const errText = await res.text().catch(() => "")
+        return {
+          ok: false,
+          deletedCount,
+          error: errText || `Supabase DELETE by email failed (HTTP ${res.status})`,
+        }
+      }
+      const deletedRows = (await res.json().catch(() => [])) as unknown[]
+      if (Array.isArray(deletedRows)) deletedCount += deletedRows.length
+    }
+
+    // Confirm the record no longer exists in Supabase
+    if (cleanKey) {
+      const verify = await supabaseSelectWithStatus<Record<string, unknown>>(
+        `online_customers?phone_or_key=eq.${encodeURIComponent(cleanKey)}&select=phone_or_key`
+      )
+      if (!verify.ok) {
+        return {
+          ok: false,
+          deletedCount,
+          error: verify.error || "Could not verify deletion in Supabase.",
+        }
+      }
+      if (verify.data && verify.data.length > 0) {
+        return {
+          ok: false,
+          deletedCount,
+          error: "Deletion was blocked by Supabase RLS policy (row still exists).",
+        }
+      }
+    }
+
+    return { ok: true, deletedCount }
+  } catch (err) {
+    return {
+      ok: false,
+      deletedCount: 0,
       error: err instanceof Error ? err.message : "Network error",
     }
   } finally {
@@ -905,13 +1049,14 @@ export async function pullSettingsFromExternalDbs(
   let best = localSettings
   let updatedFromRemote = false
 
-  const [fbRes, sbRows] = await Promise.all([
+  const [fbRes, sbRows, tableCouponsRes] = await Promise.all([
     fetchJsonWithTimeout<Partial<PaymentAndChargeSettings>>(
       `${rtdbUrl}/online/settings.json`
     ),
     supabaseSelect<Record<string, unknown>>(
       "payment_charge_settings?id=eq.default&select=*"
     ),
+    fetchOnlineCouponsFromSupabase(),
   ])
 
   if (fbRes.ok && fbRes.data && typeof fbRes.data === "object") {
@@ -977,6 +1122,18 @@ export async function pullSettingsFromExternalDbs(
               }
             : best.refundPolicy,
         updatedAt: sbUpdatedAt || best.updatedAt,
+      }
+      updatedFromRemote = true
+    }
+  }
+
+  if (tableCouponsRes.ok) {
+    const serializedPrev = JSON.stringify(best.coupons || [])
+    const serializedNext = JSON.stringify(tableCouponsRes.coupons || [])
+    if (serializedPrev !== serializedNext) {
+      best = {
+        ...best,
+        coupons: tableCouponsRes.coupons,
       }
       updatedFromRemote = true
     }

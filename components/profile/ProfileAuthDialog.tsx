@@ -35,6 +35,7 @@ export default function ProfileAuthDialog({
   const {
     profile,
     signInAccount,
+    markSupabaseSynced,
     savedAddresses,
     garmentSizes,
     refundPreference,
@@ -130,8 +131,13 @@ export default function ProfileAuthDialog({
             phone: digits.slice(-10),
             email: email.trim() || cred.user.email || undefined,
           }
-          signInAccount(nextAccount)
-          await persistProfileToSupabase(nextAccount)
+          signInAccount({ ...nextAccount, skipAutoSync: true })
+          const saved = await persistProfileToSupabase(nextAccount)
+          markSupabaseSynced(saved.ok, saved.error)
+          if (!saved.ok) {
+            setError(saved.error || "Could not save profile to Supabase.")
+            return
+          }
           setConfirmation(null)
           setOtp("")
           onOpenChange(false)
@@ -157,8 +163,9 @@ export default function ProfileAuthDialog({
         phone: digits.slice(-10),
         email: email.trim() || undefined,
       }
-      signInAccount(nextAccount)
+      signInAccount({ ...nextAccount, skipAutoSync: true })
       const saved = await persistProfileToSupabase(nextAccount)
+      markSupabaseSynced(saved.ok, saved.error)
       if (!saved.ok) {
         setError(saved.error || "Could not save profile to Supabase.")
         return
@@ -202,8 +209,13 @@ export default function ProfileAuthDialog({
         email: user.email || undefined,
         photoUrl: getFirebaseUserPhotoUrl(user),
       }
-      signInAccount(nextAccount)
-      await persistProfileToSupabase(nextAccount)
+      signInAccount({ ...nextAccount, skipAutoSync: true })
+      const saved = await persistProfileToSupabase(nextAccount)
+      markSupabaseSynced(saved.ok, saved.error)
+      if (!saved.ok) {
+        setError(saved.error || "Could not save profile to Supabase.")
+        return
+      }
       onOpenChange(false)
     } catch (err: any) {
       setError(err?.message || "Could not sign in with Google.")

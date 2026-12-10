@@ -17,16 +17,56 @@
     "allowPartialCodCollection": false,
     "prepaidEnabled": true,
     "prepaidAdvancePercentage": 100,
-    "paytmEnabled": true,
-    "manualUpiFallbackEnabled": true,
-    "coupons": [],
+    "coupons": [
+      {
+        "code": "SAVE10",
+        "type": "PERCENT",
+        "value": 10,
+        "maxDiscount": 100,
+        "minOrderAmount": 499,
+        "active": true,
+        "description": "Get 10% OFF on orders above ₹499",
+        "expiresAt": "2026-12-31"
+      },
+      {
+        "code": "WELCOME50",
+        "type": "FLAT",
+        "value": 50,
+        "minOrderAmount": 499,
+        "active": true,
+        "description": "Get ₹50 OFF on orders above ₹499",
+        "expiresAt": "2027-01-31"
+      },
+      {
+        "code": "SAVE15",
+        "type": "PERCENT",
+        "value": 15,
+        "maxDiscount": 200,
+        "minOrderAmount": 999,
+        "active": true,
+        "description": "Get 15% OFF on orders above ₹999",
+        "expiresAt": "2027-02-28"
+      },
+      {
+        "code": "FESTIVE20",
+        "type": "PERCENT",
+        "value": 20,
+        "maxDiscount": 300,
+        "minOrderAmount": 1499,
+        "active": true,
+        "description": "Get 20% OFF on orders above ₹1,499",
+        "expiresAt": "2027-03-31"
+      }
+    ],
     "refundPolicy": {
       "codAdvanceRefundable": true,
       "fullRefundWindowHours": 24,
       "cancellationFeePercent": 0,
       "policyNote": "Refundable per store cancellation policy."
     },
-    "updatedAt": "2026-12-05T13:28:56.943709+00:00"
+    "updatedAt": "2026-12-10T09:00:00.000Z",
+    "paytmEnabled": true,
+    "manualUpiFallbackEnabled": true
   },
   "orders": [
     {
@@ -139,101 +179,6 @@
     }
   ],
   "refunds": [],
-  "customers": [
-    {
-      "key": "9583252256",
-      "uid": "QHkoIJJx7RVNpMop7Mka7fz0bEa2",
-      "name": "Kherwal Bazaar",
-      "phone": "9583252256",
-      "email": "santalgpt@gmail.com",
-      "photoUrl": "https://lh3.googleusercontent.com/a/ACg8ocJwZtTRt_Hu40RePs4Cr0iXAmYwHYQKuFKtiioM6FF05mZlTJU=s96-c",
-      "authProvider": "google",
-      "address": "Khunta, Khunta, Mayurbhanj, Odisha, PIN 757019, India",
-      "structuredAddress": {
-        "countryId": "IN",
-        "countryName": "India",
-        "stateId": "IN-21",
-        "stateName": "Odisha",
-        "districtId": "IN-D-365",
-        "districtName": "Mayurbhanj",
-        "blockId": "IN-B-3499",
-        "blockName": "Khunta",
-        "blockLgdCode": null,
-        "village": "Khunta",
-        "fullAddress": "",
-        "pinCode": "757019"
-      },
-      "savedAddresses": [
-        {
-          "id": "addr-1796123277291-674",
-          "label": "Work",
-          "recipientName": "Kherwal Bazaar",
-          "phone": "9583252256",
-          "structuredAddress": {
-            "countryId": "IN",
-            "countryName": "India",
-            "stateId": "IN-21",
-            "stateName": "Odisha",
-            "districtId": "IN-D-365",
-            "districtName": "Mayurbhanj",
-            "blockId": "IN-B-3499",
-            "blockName": "Khunta",
-            "blockLgdCode": "3499",
-            "village": "Bahanada",
-            "fullAddress": "",
-            "pinCode": "757104"
-          },
-          "formattedAddress": "Bahanada, Khunta, Mayurbhanj, Odisha, PIN 757104, India",
-          "isDefault": false,
-          "createdAt": "2026-12-01T11:07:57.291Z"
-        },
-        {
-          "id": "addr-1796123108044",
-          "label": "Home",
-          "recipientName": "Kherwal Bazaar",
-          "phone": "9583252256",
-          "structuredAddress": {
-            "countryId": "IN",
-            "countryName": "India",
-            "stateId": "IN-21",
-            "stateName": "Odisha",
-            "districtId": "IN-D-365",
-            "districtName": "Mayurbhanj",
-            "blockId": "IN-B-3499",
-            "blockName": "Khunta",
-            "blockLgdCode": "3499",
-            "village": "Jamasuli",
-            "fullAddress": "",
-            "pinCode": "757104"
-          },
-          "formattedAddress": "Jamasuli, Khunta, Mayurbhanj, Odisha, PIN 757104, India",
-          "isDefault": true,
-          "createdAt": "2026-12-01T11:05:08.044Z"
-        }
-      ],
-      "garmentSizes": {
-        "topShirt": "",
-        "bottomTrouser": "",
-        "footwear": "",
-        "notes": ""
-      },
-      "refundPreference": {
-        "method": "UPI",
-        "upiId": "",
-        "accountHolder": "",
-        "accountNumber": "",
-        "ifsc": ""
-      },
-      "appLanguage": "en",
-      "notificationPrefs": {
-        "orderUpdates": true,
-        "offersAndPromos": true
-      },
-      "walletBalance": 0,
-      "walletTransactions": [],
-      "createdAt": "2026-12-05T11:49:17.425Z",
-      "updatedAt": "2026-12-05T15:39:26.150Z"
-    }
-  ],
+  "customers": [],
   "processedWebhookIds": []
 }

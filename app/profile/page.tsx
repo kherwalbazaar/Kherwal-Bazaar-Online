@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import { useState } from "react"
 import Link from "next/link"
 import {
   ChevronRight,
@@ -80,6 +80,8 @@ export default function ProfilePage() {
     syncProfileNow,
     isAuthenticated,
     supabaseVerified,
+    supabaseSyncError,
+    markSupabaseSynced,
     requireProfileForAction,
     signInAccount,
     signOutAccount,
@@ -134,17 +136,6 @@ export default function ProfilePage() {
   const [savingAccount, setSavingAccount] = useState(false)
   const [accountError, setAccountError] = useState<string | null>(null)
   const [retryingSync, setRetryingSync] = useState(false)
-  const didAutoRetryRef = useRef(false)
-
-  useEffect(() => {
-    if (!isAuthenticated || supabaseVerified) {
-      didAutoRetryRef.current = false
-      return
-    }
-    if (didAutoRetryRef.current) return
-    didAutoRetryRef.current = true
-    void syncProfileNow()
-  }, [isAuthenticated, supabaseVerified, syncProfileNow])
 
   // Multi-address modal state
   const [addrLabelChoice, setAddrLabelChoice] =
@@ -195,6 +186,7 @@ export default function ProfilePage() {
           name: cleanName,
           phone: cleanPhone,
           email: cleanEmail,
+          skipAutoSync: true,
         })
         const saved = await persistCustomerProfile({
           key: cleanPhone,
@@ -210,6 +202,7 @@ export default function ProfilePage() {
           appLanguage,
           notificationPrefs,
         })
+        markSupabaseSynced(saved.ok, saved.error)
         if (!saved.ok) {
           setAccountError(
             saved.error || "Could not save profile to database. Please try again."
@@ -401,7 +394,7 @@ export default function ProfilePage() {
                       className="inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[10px] font-bold text-white shrink-0 bg-[#087F5B]"
                     >
                       <ShieldCheck className="w-3 h-3" />
-                      Verified
+                      Synced
                     </span>
                   ) : (
                     <button
@@ -410,12 +403,21 @@ export default function ProfilePage() {
                       onClick={async () => {
                         setRetryingSync(true)
                         try {
-                          await syncProfileNow()
+                          const res = await syncProfileNow()
+                          if (!res.ok) {
+                            markSupabaseSynced(
+                              false,
+                              res.error || "Failed to sync profile to Supabase."
+                            )
+                          }
                         } finally {
                           setRetryingSync(false)
                         }
                       }}
-                      title="Profile not yet synced to Supabase. Tap to sync now."
+                      title={
+                        supabaseSyncError ||
+                        "Profile not yet synced to Supabase. Tap to sync now."
+                      }
                       className="inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[10px] font-bold text-white shrink-0 bg-amber-500/90 hover:bg-amber-500 transition disabled:opacity-60"
                     >
                       <ShieldCheck className="w-3 h-3" />
@@ -442,6 +444,11 @@ export default function ProfilePage() {
               ) : (
                 <p className="text-xs text-white/80 mt-0.5 leading-snug">
                   {copy.guestSubtitle}
+                </p>
+              )}
+              {isAuthenticated && !supabaseVerified && supabaseSyncError && (
+                <p className="mt-1 text-[11px] text-amber-200 leading-snug break-words">
+                  Sync error: {supabaseSyncError}
                 </p>
               )}
             </div>
@@ -514,7 +521,7 @@ export default function ProfilePage() {
       </div>
 
       {/* Crisp White Rounded Content Sheet */}
-      <div className="flex-1 bg-white rounded-t-[28px] px-5 pt-5 pb-28 shadow-[0_-4px_24px_rgba(23,59,101,0.08)] space-y-6">
+      <div className="flex-1 bg-[#F3F6F9] rounded-t-[28px] px-5 pt-5 pb-28 shadow-[0_-4px_24px_rgba(23,59,101,0.08)] space-y-6">
         {/* Saved Delivery Addresses Section */}
         <section aria-labelledby="saved-addresses-heading" className="space-y-2.5">
           <div className="flex items-center justify-between">

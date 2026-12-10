@@ -31,7 +31,11 @@ import {
   type AddressLabel,
   type StructuredAddress,
 } from "@/lib/address"
-import { calculateOrderBreakdown, type OrderPriceBreakdown } from "@/lib/pricing"
+import {
+  calculateOrderBreakdown,
+  getCouponAutomatedStatus,
+  type OrderPriceBreakdown,
+} from "@/lib/pricing"
 
 declare global {
   interface Window {
@@ -254,6 +258,11 @@ export default function OnlineCheckoutModal() {
             couponCode,
             pinCode: activePinCode,
             paymentMode,
+            customer: {
+              uid: profile.uid || authSession?.uid || undefined,
+              phone: profile.phone || authSession?.phone || undefined,
+              email: profile.email || authSession?.email || undefined,
+            },
           }),
         })
         if (res.ok && !cancelled) {
@@ -268,7 +277,18 @@ export default function OnlineCheckoutModal() {
     return () => {
       cancelled = true
     }
-  }, [checkoutItems, couponCode, activePinCode, paymentMode])
+  }, [
+    checkoutItems,
+    couponCode,
+    activePinCode,
+    paymentMode,
+    profile.uid,
+    profile.phone,
+    profile.email,
+    authSession?.uid,
+    authSession?.phone,
+    authSession?.email,
+  ])
 
   if (!checkoutItems && !latestPlacedOrder) return null
 
@@ -1359,6 +1379,30 @@ export default function OnlineCheckoutModal() {
                 {breakdown.couponMessage}
               </div>
             )}
+            {!couponCode &&
+              (paymentSettings.coupons || []).some(
+                (c) => getCouponAutomatedStatus(c) === "ACTIVE"
+              ) && (
+                <div className="flex flex-wrap gap-1.5 pt-0.5">
+                  {(paymentSettings.coupons || [])
+                    .filter((c) => getCouponAutomatedStatus(c) === "ACTIVE")
+                    .slice(0, 5)
+                    .map((c) => (
+                      <button
+                        key={c.code}
+                        type="button"
+                        onClick={() => {
+                          setCouponInput(c.code)
+                          setCouponCode(c.code)
+                        }}
+                        className="text-[10px] px-2 py-1 rounded-lg bg-[#E6F4EF] border border-[#087F5B]/20 text-[#087F5B] font-semibold hover:bg-[#087F5B] hover:text-white transition"
+                        title={c.description}
+                      >
+                        Use {c.code}
+                      </button>
+                    ))}
+                </div>
+              )}
           </div>
 
           {/* Complete Price Breakdown */}

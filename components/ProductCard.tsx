@@ -27,7 +27,7 @@ export default function ProductCard({
   return (
     <Link
       href={`/product/${product.slug}`}
-      className={`group flex flex-col select-none transition-transform duration-200 hover:-translate-y-0.5 ${
+      className={`group flex flex-col select-none rounded-[18px] drop-shadow-[0_3px_8px_rgba(23,59,101,0.10)] transition duration-200 hover:-translate-y-0.5 hover:drop-shadow-[0_6px_14px_rgba(23,59,101,0.14)] ${
         compact ? "min-w-[162px] w-[162px] shrink-0" : "w-full"
       }`}
     >

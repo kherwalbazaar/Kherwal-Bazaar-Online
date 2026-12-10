@@ -467,6 +467,7 @@ export async function upsertSupabaseCustomer(
   return {
     ok: true,
     fullSynced: false,
+    error: describeSupabaseError(error),
     data: (baseData as SupabaseCustomerPayload) || extended,
   }
   } catch (err) {
@@ -501,10 +502,10 @@ export async function persistCustomerProfile(input: {
   const cleanKey =
     input.key?.trim() ||
     phone10 ||
+    input.uid?.trim() ||
     (cleanEmail
       ? cleanEmail.replace(/[.#$\[\]/]/g, "_").slice(0, 120)
       : "") ||
-    input.uid?.trim() ||
     cleanName.toLowerCase().replace(/[^a-z0-9]+/g, "_")
 
   const [apiRes, sbRes] = await Promise.all([
@@ -570,12 +571,54 @@ export async function fetchSupabaseSettings(
 ): Promise<PaymentAndChargeSettings> {
   if (!supabase) return fallback
   try {
-    const { data, error } = await supabase
-      .from("payment_charge_settings")
-      .select("*")
-      .eq("id", "default")
-      .maybeSingle()
-    if (error || !data) return fallback
+    const [{ data, error }, couponsRes] = await Promise.all([
+      supabase
+        .from("payment_charge_settings")
+        .select("*")
+        .eq("id", "default")
+        .maybeSingle(),
+      supabase
+        .from("online_coupons")
+        .select("*")
+        .order("created_at", { ascending: false }),
+    ])
+
+    const tableCoupons =
+      !couponsRes.error && Array.isArray(couponsRes.data)
+        ? couponsRes.data.map((r: Record<string, unknown>) => ({
+            id: r.id ? String(r.id) : undefined,
+            code: String(r.code || "").trim().toUpperCase(),
+            type: (String(r.discount_type || "").toUpperCase() === "FLAT"
+              ? "FLAT"
+              : "PERCENT") as "PERCENT" | "FLAT",
+            value: Math.max(0, Number(r.discount_value || 0)),
+            minOrderAmount: Math.max(0, Number(r.min_order_amount || 0)),
+            maxDiscount:
+              r.max_discount_amount != null && Number(r.max_discount_amount) > 0
+                ? Number(r.max_discount_amount)
+                : null,
+            startDate: r.start_date ? String(r.start_date) : null,
+            expiresAt: r.expiry_date ? String(r.expiry_date) : null,
+            usageLimit:
+              r.usage_limit != null && Number(r.usage_limit) >= 1
+                ? Math.floor(Number(r.usage_limit))
+                : null,
+            perCustomerLimit: Math.max(
+              1,
+              Math.floor(Number(r.per_customer_limit || 1))
+            ),
+            usedCount: Math.max(0, Math.floor(Number(r.used_count || 0))),
+            active:
+              typeof r.is_active === "boolean" ? r.is_active : true,
+            description: r.description ? String(r.description) : "",
+            createdAt: r.created_at ? String(r.created_at) : null,
+            updatedAt: r.updated_at ? String(r.updated_at) : null,
+          }))
+        : null
+
+    if (error || !data) {
+      return tableCoupons ? { ...fallback, coupons: tableCoupons } : fallback
+    }
     const s = data as Record<string, unknown>
     return {
       ...fallback,
@@ -603,9 +646,12 @@ export async function fetchSupabaseSettings(
       allowPartialCodCollection: Boolean(s.allow_partial_cod_collection),
       prepaidEnabled: Boolean(s.prepaid_enabled),
       prepaidAdvancePercentage: Number(s.prepaid_advance_percentage || 100),
-      coupons: Array.isArray(s.coupons)
-        ? (s.coupons as PaymentAndChargeSettings["coupons"])
-        : fallback.coupons,
+      coupons:
+        tableCoupons !== null
+          ? tableCoupons
+          : Array.isArray(s.coupons)
+          ? (s.coupons as PaymentAndChargeSettings["coupons"])
+          : fallback.coupons,
       refundPolicy:
         s.refund_policy && typeof s.refund_policy === "object"
           ? {
@@ -733,6 +779,11 @@ export function subscribeStorefrontRealtime(handlers: {
     .on(
       "postgres_changes",
       { event: "*", schema: "public", table: "payment_charge_settings" },
+      () => handlers.onSettingsChange?.()
+    )
+    .on(
+      "postgres_changes",
+      { event: "*", schema: "public", table: "online_coupons" },
       () => handlers.onSettingsChange?.()
     )
     .on(

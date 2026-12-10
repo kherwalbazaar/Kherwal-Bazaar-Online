@@ -56,7 +56,7 @@ export default function StepProfileModal() {
     completeProfileGate,
     signInAccount,
     addSavedAddress,
-    syncProfileNow,
+    markSupabaseSynced,
     customerAuthSettings,
     authSettingsLoaded,
   } = useApp()
@@ -290,6 +290,7 @@ export default function StepProfileModal() {
         phone: cleanPhone,
         email: cleanEmail,
         photoUrl: authPhoto,
+        skipAutoSync: true,
       })
 
       const createdAddress = addSavedAddress({
@@ -306,7 +307,7 @@ export default function StepProfileModal() {
       ]
 
       const result = await persistCustomerProfile({
-        key: cleanPhone,
+        key: cleanPhone || authUid,
         uid: authUid,
         name: cleanName,
         phone: cleanPhone,
@@ -322,6 +323,7 @@ export default function StepProfileModal() {
         notificationPrefs,
       })
 
+      markSupabaseSynced(result.ok, result.error)
       if (!result.ok) {
         setError(
           result.error ||
@@ -330,7 +332,6 @@ export default function StepProfileModal() {
         return
       }
 
-      void syncProfileNow()
       completeProfileGate()
     } finally {
       setSaving(false)

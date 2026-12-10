@@ -235,7 +235,7 @@ function SearchContent() {
       </div>
 
       {/* White Rounded Sheet */}
-      <div className="flex-1 bg-white rounded-t-[28px] px-3 pt-4 pb-24 shadow-[0_-4px_24px_rgba(23,59,101,0.08)]">
+      <div className="flex-1 bg-[#F3F6F9] rounded-t-[28px] px-3 pt-4 pb-24 shadow-[0_-4px_24px_rgba(23,59,101,0.08)]">
         {!loading && q && results.length === 0 && (
           <p className="px-4 py-12 text-center text-xs text-[#6B7280]">
             No products found. Try a different term.

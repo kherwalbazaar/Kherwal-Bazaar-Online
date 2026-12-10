@@ -76,6 +76,13 @@ export const supabase: SupabaseClient | null = isSupabaseConfigured()
         autoRefreshToken: true,
         detectSessionInUrl: true,
       },
+      global: {
+        fetch: (input, init) =>
+          fetch(input, {
+            ...init,
+            cache: "no-store",
+          }),
+      },
     })
   : null
 
@@ -193,6 +200,9 @@ export async function signInWithSupabaseGoogle(redirectPath = "/"): Promise<void
     throw new Error("Supabase did not return an OAuth redirect URL.")
   }
   if (typeof window !== "undefined") {
+    try {
+      sessionStorage.setItem("kb_oauth_pending", "1")
+    } catch {}
     window.location.assign(data.url)
   }
 }
@@ -207,7 +217,7 @@ export async function signOutSupabaseAuth(): Promise<void> {
 }
 
 export function subscribeSupabaseAuth(
-  callback: (session: Session | null) => void
+  callback: (session: Session | null, event?: string) => void
 ): () => void {
   if (!supabase) return () => {}
 
@@ -218,14 +228,14 @@ export function subscribeSupabaseAuth(
         console.error("[Supabase] getSession error:", error)
         return
       }
-      if (data?.session) callback(data.session)
+      if (data?.session) callback(data.session, "INITIAL_SESSION")
     })
     .catch((err) => {
       console.error("[Supabase] getSession exception:", err)
     })
 
-  const { data } = supabase.auth.onAuthStateChange((_event, session) => {
-    callback(session)
+  const { data } = supabase.auth.onAuthStateChange((event, session) => {
+    callback(session, event)
   })
   return () => data.subscription.unsubscribe()
 }

@@ -10,6 +10,28 @@ export async function POST(req: NextRequest) {
     const pinCode = typeof body?.pinCode === "string" ? body.pinCode : null
     const paymentMode = body?.paymentMode === "COD" ? "COD" : "ONLINE"
 
+    const customer =
+      body?.customer && typeof body.customer === "object"
+        ? {
+            customerKey:
+              typeof body.customer.customerKey === "string"
+                ? body.customer.customerKey
+                : undefined,
+            uid:
+              typeof body.customer.uid === "string"
+                ? body.customer.uid
+                : undefined,
+            phone:
+              typeof body.customer.phone === "string"
+                ? body.customer.phone
+                : undefined,
+            email:
+              typeof body.customer.email === "string"
+                ? body.customer.email
+                : undefined,
+          }
+        : null
+
     if (items.length === 0) {
       return NextResponse.json(
         { error: "Cart items are required to calculate quote." },
@@ -22,6 +44,7 @@ export async function POST(req: NextRequest) {
       couponCode,
       pinCode,
       paymentMode,
+      customer,
     })
 
     return NextResponse.json(

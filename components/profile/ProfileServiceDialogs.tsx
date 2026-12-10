@@ -26,6 +26,7 @@ import {
 import { useApp } from "@/components/AppProvider"
 import WhatsAppIcon from "@/components/WhatsAppIcon"
 import { LANGUAGE_OPTIONS, type AppLanguage } from "@/lib/profileTranslations"
+import { getCouponAutomatedStatus } from "@/lib/pricing"
 import type { ServerOrderRecord } from "@/lib/server/commerceStore"
 
 export type InfoPolicyTopic =
@@ -330,7 +331,9 @@ export function CouponsOffersDialog({
 }) {
   const { paymentSettings, couponCode, setCouponCode } = useApp()
   const [copiedCode, setCopiedCode] = useState<string | null>(null)
-  const activeCoupons = (paymentSettings.coupons || []).filter((c) => c.active)
+  const activeCoupons = (paymentSettings.coupons || []).filter(
+    (c) => getCouponAutomatedStatus(c) === "ACTIVE"
+  )
 
   const handleCopy = async (code: string) => {
     try {

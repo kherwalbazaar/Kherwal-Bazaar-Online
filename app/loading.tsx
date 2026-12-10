@@ -8,7 +8,7 @@ export default function Loading() {
         <div className="w-8 h-8 rounded-full bg-white/20 animate-pulse" />
       </div>
 
-      <div className="flex-1 bg-white rounded-t-[28px] px-4 pt-5 pb-28 space-y-5">
+      <div className="flex-1 bg-[#F3F6F9] rounded-t-[28px] px-4 pt-5 pb-28 space-y-5">
         <div className="grid grid-cols-4 gap-3">
           {[1, 2, 3, 4].map((i) => (
             <div key={i} className="flex flex-col items-center gap-2">

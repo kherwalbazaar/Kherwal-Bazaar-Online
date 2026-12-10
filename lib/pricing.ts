@@ -7,14 +7,101 @@ export type PinCodeDeliveryRule = {
   estimatedDays?: string
 }
 
+export type CouponAutomatedStatus =
+  | "ACTIVE"
+  | "SCHEDULED"
+  | "EXPIRED"
+  | "INACTIVE"
+  | "USAGE_LIMIT_REACHED"
+
 export type CouponConfig = {
+  id?: string
   code: string
   type: "PERCENT" | "FLAT"
   value: number
-  maxDiscount?: number
+  maxDiscount?: number | null
   minOrderAmount?: number
+  /** ISO timestamp or YYYY-MM-DD date from which the coupon becomes active. */
+  startDate?: string | null
+  /** ISO timestamp or YYYY-MM-DD date after which the coupon is expired. */
+  expiresAt?: string | null
+  /** Total allowed redemptions across all customers (null/undefined = unlimited). */
+  usageLimit?: number | null
+  /** Maximum redemptions allowed per customer (default 1). */
+  perCustomerLimit?: number
+  /** Current number of successful redemptions. */
+  usedCount?: number
   active: boolean
   description?: string
+  createdAt?: string | null
+  updatedAt?: string | null
+}
+
+function parseBoundaryDate(
+  value: string | null | undefined,
+  boundary: "start" | "end"
+): Date | null {
+  const raw = String(value || "").trim()
+  if (!raw) return null
+
+  let parsed: Date
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+    const [year, month, day] = raw.split("-").map(Number)
+    parsed =
+      boundary === "start"
+        ? new Date(year, (month || 1) - 1, day || 1, 0, 0, 0, 0)
+        : new Date(year, (month || 1) - 1, day || 1, 23, 59, 59, 999)
+  } else {
+    parsed = new Date(raw)
+  }
+
+  return Number.isFinite(parsed.getTime()) ? parsed : null
+}
+
+/**
+ * Returns true when a coupon start date is in the future.
+ * Date-only values (YYYY-MM-DD) activate at 00:00:00 local time on that date.
+ */
+export function isCouponScheduled(
+  startDate?: string | null,
+  now: Date = new Date()
+): boolean {
+  const parsed = parseBoundaryDate(startDate, "start")
+  if (!parsed) return false
+  return now.getTime() < parsed.getTime()
+}
+
+/**
+ * Returns true when a coupon expiry timestamp is in the past.
+ * Date-only values (YYYY-MM-DD) remain valid through the end of that day.
+ */
+export function isCouponExpired(
+  expiresAt?: string | null,
+  now: Date = new Date()
+): boolean {
+  const parsed = parseBoundaryDate(expiresAt, "end")
+  if (!parsed) return false
+  return now.getTime() > parsed.getTime()
+}
+
+/**
+ * Derives automated coupon availability status from admin toggle, validity dates, and usage cap.
+ */
+export function getCouponAutomatedStatus(
+  coupon: CouponConfig,
+  now: Date = new Date()
+): CouponAutomatedStatus {
+  if (!coupon.active) return "INACTIVE"
+  if (isCouponExpired(coupon.expiresAt, now)) return "EXPIRED"
+  if (isCouponScheduled(coupon.startDate, now)) return "SCHEDULED"
+  if (
+    coupon.usageLimit != null &&
+    coupon.usageLimit > 0 &&
+    Number(coupon.usedCount || 0) >= Number(coupon.usageLimit)
+  ) {
+    return "USAGE_LIMIT_REACHED"
+  }
+  return "ACTIVE"
 }
 
 export type RefundPolicyConfig = {
@@ -98,21 +185,43 @@ export const DEFAULT_PAYMENT_CHARGE_SETTINGS: PaymentAndChargeSettings = {
 
   coupons: [
     {
-      code: "KHERWAL50",
-      type: "FLAT",
-      value: 50,
-      minOrderAmount: 299,
-      active: true,
-      description: "Flat ₹50 off on orders ₹299+",
-    },
-    {
       code: "SAVE10",
       type: "PERCENT",
       value: 10,
-      maxDiscount: 150,
+      maxDiscount: 100,
       minOrderAmount: 499,
       active: true,
-      description: "10% off up to ₹150 on orders ₹499+",
+      expiresAt: "2026-12-31",
+      description: "Get 10% OFF on orders above ₹499",
+    },
+    {
+      code: "WELCOME50",
+      type: "FLAT",
+      value: 50,
+      minOrderAmount: 499,
+      active: true,
+      expiresAt: "2027-01-31",
+      description: "Get ₹50 OFF on orders above ₹499",
+    },
+    {
+      code: "SAVE15",
+      type: "PERCENT",
+      value: 15,
+      maxDiscount: 200,
+      minOrderAmount: 999,
+      active: true,
+      expiresAt: "2027-02-28",
+      description: "Get 15% OFF on orders above ₹999",
+    },
+    {
+      code: "FESTIVE20",
+      type: "PERCENT",
+      value: 20,
+      maxDiscount: 300,
+      minOrderAmount: 1499,
+      active: true,
+      expiresAt: "2027-03-31",
+      description: "Get 20% OFF on orders above ₹1,499",
     },
   ],
 
@@ -225,10 +334,20 @@ export function calculateOrderBreakdown({
   const normalizedCoupon = couponCode?.trim().toUpperCase() || ""
   if (normalizedCoupon) {
     const matched = (settings.coupons || []).find(
-      (c) => c.active && c.code.toUpperCase() === normalizedCoupon
+      (c) => c.code.toUpperCase() === normalizedCoupon
     )
-    if (!matched) {
-      couponMessage = `Coupon "${normalizedCoupon}" is invalid or expired.`
+    if (!matched || !matched.active) {
+      couponMessage = `Coupon "${normalizedCoupon}" is invalid or unavailable.`
+    } else if (isCouponScheduled(matched.startDate)) {
+      couponMessage = `Coupon "${matched.code}" is not active yet.`
+    } else if (isCouponExpired(matched.expiresAt)) {
+      couponMessage = `Coupon "${matched.code}" has expired.`
+    } else if (
+      matched.usageLimit != null &&
+      matched.usageLimit > 0 &&
+      Number(matched.usedCount || 0) >= Number(matched.usageLimit)
+    ) {
+      couponMessage = `Coupon "${matched.code}" usage limit has been reached.`
     } else {
       const minPaise = toPaise(matched.minOrderAmount || 0)
       if (subtotalAfterProductDiscountPaise < minPaise) {

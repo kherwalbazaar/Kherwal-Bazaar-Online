@@ -33,7 +33,7 @@ body {
     background-color: #173B65;
   }
   .brand-sheet {
-    @apply bg-white rounded-t-[28px] shadow-[0_-4px_24px_rgba(23,59,101,0.08)];
+    @apply bg-[#F3F6F9] rounded-t-[28px] shadow-[0_-4px_24px_rgba(23,59,101,0.08)];
   }
   .brand-card {
     @apply bg-white rounded-2xl border border-[#E5E7EB] shadow-sm;
@@ -149,4 +149,18 @@ body {
   display: none !important;
   visibility: hidden !important;
   opacity: 0 !important;
+}
+
+/* Scalloped ticket edge used by the coupon offer panel (desktop only) */
+@media (min-width: 768px) {
+  .coupon-scallop-right {
+    -webkit-mask-image: radial-gradient(
+      circle at 100% 7px,
+      transparent 4px,
+      #000 4.2px
+    );
+    -webkit-mask-size: 100% 14px;
+    mask-image: radial-gradient(circle at 100% 7px, transparent 4px, #000 4.2px);
+    mask-size: 100% 14px;
+  }
 }

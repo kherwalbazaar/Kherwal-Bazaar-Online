@@ -18,7 +18,10 @@ import {
 import { useApp } from "@/components/AppProvider"
 import AddressLabelBadge from "@/components/AddressLabelBadge"
 import PriceBreakdownCard from "@/components/PriceBreakdownCard"
-import { calculateOrderBreakdown } from "@/lib/pricing"
+import {
+  calculateOrderBreakdown,
+  getCouponAutomatedStatus,
+} from "@/lib/pricing"
 
 export default function CartPage() {
   const {
@@ -72,7 +75,9 @@ export default function CartPage() {
     setCouponCode(couponInput.trim().toUpperCase())
   }
 
-  const activeCoupons = (paymentSettings.coupons || []).filter((c) => c.active)
+  const activeCoupons = (paymentSettings.coupons || []).filter(
+    (c) => getCouponAutomatedStatus(c) === "ACTIVE"
+  )
 
   return (
     <div className="max-w-md mx-auto min-h-screen brand-header-bg shadow-xl flex flex-col">
@@ -87,7 +92,7 @@ export default function CartPage() {
       </div>
 
       {/* White Rounded Sheet */}
-      <div className="flex-1 bg-white rounded-t-[28px] px-4 pt-5 pb-28 shadow-[0_-4px_24px_rgba(23,59,101,0.08)] flex flex-col">
+      <div className="flex-1 bg-[#F3F6F9] rounded-t-[28px] px-4 pt-5 pb-28 shadow-[0_-4px_24px_rgba(23,59,101,0.08)] flex flex-col">
         {/* Recent Placed Orders Shortcut */}
         {orders.length > 0 && (
           <Link
