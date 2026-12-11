@@ -15,6 +15,7 @@ import type { AppLanguage } from "@/lib/profileTranslations"
 import { normalizeGuestName } from "@/lib/constants"
 import { signCheckoutIntent, verifyCheckoutIntent } from "./paymentCrypto"
 import {
+  clearSupabaseCustomerAddresses,
   deleteSupabaseCustomer,
   pullCustomerProfileFromExternalDbs,
   pullCustomerProfilesFromExternalDbs,
@@ -1799,6 +1800,43 @@ export async function listOrders(filterIds?: string[]): Promise<{
   }
 }
 
+export async function listCustomerOrders(identity: {
+  uid?: string
+  email?: string
+  phone?: string
+  key?: string
+}): Promise<ServerOrderRecord[]> {
+  const cleanUid = String(identity.uid || "").trim()
+  const cleanEmail = String(identity.email || "").trim().toLowerCase()
+  const cleanPhone = normalizePhone10(identity.phone)
+  const cleanKey = String(identity.key || "").trim()
+
+  if (!cleanUid && !cleanEmail && !cleanPhone && !cleanKey) {
+    return []
+  }
+
+  const { orders } = await listOrders()
+  return orders.filter((o) => {
+    if (cleanUid && o.customer?.uid && o.customer.uid.trim() === cleanUid) {
+      return true
+    }
+    if (
+      cleanEmail &&
+      o.customer?.email &&
+      o.customer.email.trim().toLowerCase() === cleanEmail
+    ) {
+      return true
+    }
+    if (cleanPhone && normalizePhone10(o.customer?.phone) === cleanPhone) {
+      return true
+    }
+    if (cleanKey && o.customerKey && o.customerKey === cleanKey) {
+      return true
+    }
+    return false
+  })
+}
+
 function normalizePhone10(raw?: string): string {
   const digits = String(raw || "").replace(/\D/g, "")
   return digits.length >= 10 ? digits.slice(-10) : digits
@@ -2248,6 +2286,80 @@ export async function deleteCustomerProfile(identity: {
   return {
     ok: true,
     deletedCount: sbRes.deletedCount,
+    supabaseOk: true,
+  }
+}
+
+export async function clearCustomerAddresses(identity: {
+  key?: string
+  phone?: string
+  email?: string
+  uid?: string
+}): Promise<{
+  ok: boolean
+  updatedCount: number
+  supabaseOk: boolean
+  supabaseError?: string
+}> {
+  const cleanKey = String(identity.key || "").trim()
+  const cleanPhone = normalizePhone10(identity.phone)
+  const cleanEmail = String(identity.email || "").trim().toLowerCase()
+  const cleanUid = String(identity.uid || "").trim()
+
+  if (!cleanKey && !cleanPhone && !cleanEmail && !cleanUid) {
+    return {
+      ok: false,
+      updatedCount: 0,
+      supabaseOk: false,
+      supabaseError: "Customer identity is required.",
+    }
+  }
+
+  const sbRes = await clearSupabaseCustomerAddresses({
+    key: cleanKey,
+    phone: cleanPhone || identity.phone,
+    email: cleanEmail || undefined,
+    uid: cleanUid || undefined,
+  })
+
+  if (!sbRes.ok) {
+    return {
+      ok: false,
+      updatedCount: sbRes.updatedCount,
+      supabaseOk: false,
+      supabaseError:
+        sbRes.error || "Failed to clear customer addresses in Supabase.",
+    }
+  }
+
+  const nowIso = new Date().toISOString()
+  await withStoreLock(async () => {
+    const store = await readStore()
+    let changed = false
+    store.customers = store.customers.map((c) => {
+      const matches =
+        (cleanKey && c.key === cleanKey) ||
+        (cleanUid && c.uid === cleanUid) ||
+        (cleanEmail && c.email?.toLowerCase() === cleanEmail) ||
+        (cleanPhone && normalizePhone10(c.phone) === cleanPhone)
+      if (!matches) return c
+      changed = true
+      return {
+        ...c,
+        address: "",
+        structuredAddress: undefined,
+        savedAddresses: [],
+        updatedAt: nowIso,
+      }
+    })
+    if (changed) {
+      await writeStore(store)
+    }
+  })
+
+  return {
+    ok: true,
+    updatedCount: sbRes.updatedCount,
     supabaseOk: true,
   }
 }

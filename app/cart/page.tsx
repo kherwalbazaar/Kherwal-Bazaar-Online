@@ -14,6 +14,8 @@ import {
   PackageCheck,
   Tag,
   X,
+  LogIn,
+  Loader2,
 } from "lucide-react"
 import { useApp } from "@/components/AppProvider"
 import AddressLabelBadge from "@/components/AddressLabelBadge"
@@ -39,6 +41,9 @@ export default function CartPage() {
     setCheckoutItems,
     requireProfileForAction,
     profile,
+    isAuthenticated,
+    hydrated,
+    setAuthDialogOpen,
   } = useApp()
 
   const [couponInput, setCouponInput] = useState(couponCode)
@@ -86,13 +91,52 @@ export default function CartPage() {
         <div>
           <h1 className="text-lg font-bold leading-tight">My Cart</h1>
           <p className="text-xs text-white/80">
-            {cartCount} {cartCount === 1 ? "item" : "items"} in bag
+            {!hydrated
+              ? "Loading..."
+              : isAuthenticated
+                ? `${cartCount} ${cartCount === 1 ? "item" : "items"} in bag`
+                : "Sign in to manage your cart"}
           </p>
         </div>
       </div>
 
       {/* White Rounded Sheet */}
       <div className="flex-1 bg-[#F3F6F9] rounded-t-[28px] px-4 pt-5 pb-28 shadow-[0_-4px_24px_rgba(23,59,101,0.08)] flex flex-col">
+        {!hydrated ? (
+          <div className="py-16 flex items-center justify-center my-auto">
+            <Loader2 className="w-6 h-6 animate-spin text-[#173B65]" />
+          </div>
+        ) : !isAuthenticated ? (
+          <div className="py-16 text-center space-y-3 my-auto">
+            <div className="w-16 h-16 mx-auto rounded-full bg-white border border-[#E5E7EB] text-[#173B65] flex items-center justify-center shadow-xs">
+              <ShoppingBag className="w-8 h-8" />
+            </div>
+            <h2 className="text-base font-bold text-[#252B35]">
+              Your cart is empty
+            </h2>
+            <p className="text-xs text-[#6B7280] max-w-[250px] mx-auto leading-relaxed">
+              Sign in with Google to add items to your cart and place orders.
+            </p>
+            <div className="pt-2 flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => setAuthDialogOpen(true)}
+                className="inline-flex items-center gap-1.5 bg-[#173B65] hover:bg-[#122E50] text-white text-xs font-semibold px-5 py-2.5 rounded-full shadow-sm transition"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                Login / Sign Up
+              </button>
+              <Link
+                href="/bazaar"
+                className="inline-flex items-center gap-1.5 bg-white border border-[#E5E7EB] hover:bg-[#F3F6F9] text-[#173B65] text-xs font-semibold px-5 py-2.5 rounded-full shadow-xs transition"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                Start Shopping
+              </Link>
+            </div>
+          </div>
+        ) : (
+        <>
         {/* Recent Placed Orders Shortcut */}
         {orders.length > 0 && (
           <Link
@@ -339,6 +383,8 @@ export default function CartPage() {
               </button>
             </div>
           </div>
+        )}
+        </>
         )}
       </div>
     </div>

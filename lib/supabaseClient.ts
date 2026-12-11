@@ -218,22 +218,37 @@ export async function signOutSupabaseAuth(): Promise<void> {
   }
 }
 
+export async function getSupabaseAccessToken(): Promise<string | null> {
+  if (!supabase) return null
+  try {
+    const { data } = await supabase.auth.getSession()
+    return data?.session?.access_token || null
+  } catch {
+    return null
+  }
+}
+
 export function subscribeSupabaseAuth(
   callback: (session: Session | null, event?: string) => void
 ): () => void {
-  if (!supabase) return () => {}
+  if (!supabase) {
+    callback(null, "INITIAL_SESSION")
+    return () => {}
+  }
 
   void supabase.auth
     .getSession()
     .then(({ data, error }) => {
       if (error) {
         console.error("[Supabase] getSession error:", error)
+        callback(null, "INITIAL_SESSION")
         return
       }
-      if (data?.session) callback(data.session, "INITIAL_SESSION")
+      callback(data?.session ?? null, "INITIAL_SESSION")
     })
     .catch((err) => {
       console.error("[Supabase] getSession exception:", err)
+      callback(null, "INITIAL_SESSION")
     })
 
   const { data } = supabase.auth.onAuthStateChange((event, session) => {

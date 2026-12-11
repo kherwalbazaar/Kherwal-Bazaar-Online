@@ -1,12 +1,19 @@
 "use client"
 
 import Link from "next/link"
-import { Heart, Sparkles, ShoppingCart } from "lucide-react"
+import { Heart, Sparkles, ShoppingCart, LogIn, Loader2 } from "lucide-react"
 import { useApp } from "@/components/AppProvider"
 import ProductCard from "@/components/ProductCard"
 
 export default function WishlistPage() {
-  const { wishlist, addToCart, toggleWishlist } = useApp()
+  const {
+    wishlist,
+    addToCart,
+    toggleWishlist,
+    isAuthenticated,
+    hydrated,
+    setAuthDialogOpen,
+  } = useApp()
 
   return (
     <div className="max-w-md mx-auto min-h-screen brand-header-bg shadow-xl flex flex-col">
@@ -15,14 +22,51 @@ export default function WishlistPage() {
         <div>
           <h1 className="text-lg font-bold leading-tight">My Wishlist</h1>
           <p className="text-xs text-white/80">
-            {wishlist.length} saved {wishlist.length === 1 ? "item" : "items"}
+            {!hydrated
+              ? "Loading..."
+              : isAuthenticated
+                ? `${wishlist.length} saved ${wishlist.length === 1 ? "item" : "items"}`
+                : "Sign in to save your favorites"}
           </p>
         </div>
       </div>
 
       {/* White Rounded Sheet */}
       <div className="flex-1 bg-[#F3F6F9] rounded-t-[28px] px-4 pt-5 pb-28 shadow-[0_-4px_24px_rgba(23,59,101,0.08)]">
-        {wishlist.length === 0 ? (
+        {!hydrated ? (
+          <div className="py-16 flex items-center justify-center">
+            <Loader2 className="w-6 h-6 animate-spin text-[#173B65]" />
+          </div>
+        ) : !isAuthenticated ? (
+          <div className="py-16 text-center space-y-3">
+            <div className="w-16 h-16 mx-auto rounded-full bg-white border border-[#E5E7EB] text-[#173B65] flex items-center justify-center shadow-xs">
+              <Heart className="w-8 h-8" />
+            </div>
+            <h2 className="text-base font-bold text-[#252B35]">
+              Sign in to save favorites
+            </h2>
+            <p className="text-xs text-[#6B7280] max-w-[250px] mx-auto leading-relaxed">
+              Login with your Google account to save your favorite items and access them anytime.
+            </p>
+            <div className="pt-2 flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => setAuthDialogOpen(true)}
+                className="inline-flex items-center gap-1.5 bg-[#173B65] hover:bg-[#122E50] text-white text-xs font-semibold px-5 py-2.5 rounded-full shadow-sm transition"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                Login / Sign Up
+              </button>
+              <Link
+                href="/new-arrivals"
+                className="inline-flex items-center gap-1.5 bg-white border border-[#E5E7EB] hover:bg-[#F3F6F9] text-[#173B65] text-xs font-semibold px-5 py-2.5 rounded-full shadow-xs transition"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                Explore New Arrivals
+              </Link>
+            </div>
+          </div>
+        ) : wishlist.length === 0 ? (
           <div className="py-16 text-center space-y-3">
             <div className="w-16 h-16 mx-auto rounded-full bg-[#F3F6F9] text-[#173B65] flex items-center justify-center">
               <Heart className="w-8 h-8" />

@@ -135,6 +135,16 @@ export async function signOutFirebaseAuth(): Promise<void> {
   }
 }
 
+export async function getFirebaseIdToken(): Promise<string | null> {
+  const auth = getFirebaseClientAuth()
+  if (!auth?.currentUser) return null
+  try {
+    return await auth.currentUser.getIdToken()
+  } catch {
+    return null
+  }
+}
+
 export function getFirebaseUserPhotoUrl(
   user: User | null | undefined
 ): string | undefined {

@@ -13,6 +13,8 @@ import {
   MapPin,
   Zap,
   Lock,
+  CheckCircle2,
+  AlertCircle,
 } from "lucide-react"
 import { useApp } from "./AppProvider"
 import OnlineCheckoutModal from "./OnlineCheckoutModal"
@@ -36,6 +38,8 @@ export default function GlobalDrawers() {
     setMessagesOpen,
     authDialogOpen,
     setAuthDialogOpen,
+    feedbackToast,
+    dismissFeedbackToast,
   } = useApp()
 
   return (
@@ -327,6 +331,49 @@ export default function GlobalDrawers() {
                 Message on WhatsApp
               </a>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Global Success / Error Popup Notification */}
+      {feedbackToast && (
+        <div
+          key={feedbackToast.id}
+          className="pointer-events-none fixed inset-x-0 top-5 sm:top-6 z-[110] flex justify-center px-4"
+        >
+          <div
+            role="status"
+            aria-live="polite"
+            className={`pointer-events-auto flex items-center gap-3 max-w-sm w-full sm:w-auto rounded-2xl border px-4 py-3 shadow-xl backdrop-blur-xs animate-in fade-in slide-in-from-top-3 duration-200 ${
+              feedbackToast.type === "success"
+                ? "bg-white border-emerald-200 text-[#1F2937]"
+                : "bg-red-50 border-red-200 text-red-900"
+            }`}
+          >
+            <div
+              className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${
+                feedbackToast.type === "success"
+                  ? "bg-emerald-100 text-[#087F5B]"
+                  : "bg-red-100 text-red-600"
+              }`}
+            >
+              {feedbackToast.type === "success" ? (
+                <CheckCircle2 className="w-5 h-5" />
+              ) : (
+                <AlertCircle className="w-5 h-5" />
+              )}
+            </div>
+            <p className="text-xs sm:text-sm font-semibold leading-snug flex-1">
+              {feedbackToast.message}
+            </p>
+            <button
+              type="button"
+              onClick={dismissFeedbackToast}
+              aria-label="Dismiss notification"
+              className="p-1 rounded-full text-[#6B7280] hover:text-[#252B35] hover:bg-black/5 transition shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
         </div>
       )}

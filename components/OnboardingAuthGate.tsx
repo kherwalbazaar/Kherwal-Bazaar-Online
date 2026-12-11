@@ -2,7 +2,7 @@
 
 import { useState } from "react"
 import { usePathname, useRouter } from "next/navigation"
-import { ArrowRight, CheckCircle2, Loader2, ShieldCheck, Smartphone, Store } from "lucide-react"
+import { ArrowRight, CheckCircle2, Loader2, Lock, ShieldCheck, Smartphone, Store } from "lucide-react"
 import { useApp } from "./AppProvider"
 import {
   getFirebaseUserPhotoUrl,
@@ -13,7 +13,10 @@ import {
   isSupabaseConfigured,
   signInWithSupabaseGoogle,
 } from "@/lib/supabaseClient"
-import { persistCustomerProfile } from "@/lib/supabaseService"
+import {
+  MOBILE_OTP_LOGIN_ACTIVE,
+  persistCustomerProfile,
+} from "@/lib/supabaseService"
 
 function GoogleMark() {
   return (
@@ -61,7 +64,8 @@ export default function OnboardingAuthGate() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const phoneEnabled = customerAuthSettings.phoneOtpEnabled
+  const phoneEnabled =
+    MOBILE_OTP_LOGIN_ACTIVE && customerAuthSettings.phoneOtpEnabled
   const googleEnabled = customerAuthSettings.googleSignInEnabled
   const bothDisabled = !phoneEnabled && !googleEnabled
 
@@ -223,7 +227,7 @@ export default function OnboardingAuthGate() {
             </button>
           )}
 
-          {phoneEnabled && (
+          {phoneEnabled ? (
             <button
               type="button"
               onClick={() => {
@@ -238,6 +242,22 @@ export default function OnboardingAuthGate() {
             >
               <Smartphone className="h-4 w-4" />
               <span>Login with Phone Number (OTP)</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled
+              aria-disabled="true"
+              className="w-full h-11 rounded-2xl border border-dashed border-[#D1D5DB] bg-[#F3F6F9] text-[#6B7280] font-semibold text-xs flex items-center justify-between px-4 cursor-not-allowed opacity-75"
+            >
+              <span className="flex items-center gap-2">
+                <Smartphone className="h-4 w-4 shrink-0" />
+                <span>Mobile Number (OTP)</span>
+              </span>
+              <span className="inline-flex items-center gap-1 rounded-full bg-white border border-[#E5E7EB] px-2 py-0.5 text-[10px] font-bold text-[#6B7280]">
+                <Lock className="h-2.5 w-2.5" />
+                Unavailable
+              </span>
             </button>
           )}
 

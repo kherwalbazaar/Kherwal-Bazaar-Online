@@ -19,6 +19,7 @@ import {
   Wallet,
 } from "lucide-react"
 import { useApp } from "./AppProvider"
+import { buildCustomerAuthHeaders } from "@/lib/supabaseService"
 import OrderPlacedCard from "./OrderPlacedCard"
 import AddressForm from "./AddressForm"
 import AddressLabelBadge, { getAddressLabelIcon } from "./AddressLabelBadge"
@@ -115,6 +116,8 @@ export default function OnlineCheckoutModal() {
     savedAddresses,
     addSavedAddress,
     updateSavedAddress,
+    showFeedbackToast,
+    isAuthenticated,
     checkoutItems,
     setCheckoutItems,
     latestPlacedOrder,
@@ -158,6 +161,7 @@ export default function OnlineCheckoutModal() {
 
   // Saved address selection vs Add/Edit form mode
   const [selectedAddressId, setSelectedAddressId] = useState<string | null>(null)
+  const [savingAddress, setSavingAddress] = useState(false)
   const [formMode, setFormMode] = useState<"closed" | "add" | "edit">("closed")
   const [editingId, setEditingId] = useState<string | null>(null)
 
@@ -346,7 +350,8 @@ export default function OnlineCheckoutModal() {
     setError(null)
   }
 
-  const validateAndSaveInlineAddress = () => {
+  const validateAndSaveInlineAddress = async () => {
+    if (savingAddress) return null
     if (!name.trim()) {
       setError("Please enter recipient full name.")
       return null
@@ -367,36 +372,56 @@ export default function OnlineCheckoutModal() {
       pinCode: structuredAddress.pinCode.trim(),
     }
 
-    if (formMode === "edit" && editingId) {
-      updateSavedAddress(editingId, {
+    setSavingAddress(true)
+    try {
+      if (formMode === "edit" && editingId) {
+        const res = await updateSavedAddress(editingId, {
+          label,
+          recipientName: name.trim(),
+          phone: phone.trim(),
+          structuredAddress: cleanStruct,
+        })
+        if (!res.ok) {
+          const msg = res.error || "Could not update address in database."
+          setError(msg)
+          showFeedbackToast("error", msg)
+          return null
+        }
+        setSelectedAddressId(editingId)
+        setFormMode("closed")
+        setEditingId(null)
+        return {
+          label,
+          recipientName: name.trim(),
+          phone: phone.trim(),
+          structuredAddress: cleanStruct,
+          formattedAddress: formatStructuredAddress(cleanStruct),
+        }
+      }
+
+      const res = await addSavedAddress({
         label,
         recipientName: name.trim(),
         phone: phone.trim(),
         structuredAddress: cleanStruct,
+        isDefault: savedAddresses.length === 0,
       })
-      setSelectedAddressId(editingId)
+      if (!res.ok || !res.address) {
+        const msg = res.error || "Could not save address to database."
+        setError(msg)
+        showFeedbackToast("error", msg)
+        return null
+      }
+      setSelectedAddressId(res.address.id)
       setFormMode("closed")
       setEditingId(null)
-      return {
-        label,
-        recipientName: name.trim(),
-        phone: phone.trim(),
-        structuredAddress: cleanStruct,
-        formattedAddress: formatStructuredAddress(cleanStruct),
+      if (isAuthenticated) {
+        showFeedbackToast("success", "Your address saved successfully!")
       }
+      return res.address
+    } finally {
+      setSavingAddress(false)
     }
-
-    const created = addSavedAddress({
-      label,
-      recipientName: name.trim(),
-      phone: phone.trim(),
-      structuredAddress: cleanStruct,
-      isDefault: savedAddresses.length === 0,
-    })
-    setSelectedAddressId(created.id)
-    setFormMode("closed")
-    setEditingId(null)
-    return created
   }
 
   // Order Confirmation Screen (after verified payment)
@@ -480,7 +505,7 @@ export default function OnlineCheckoutModal() {
     } | null = null
 
     if (formMode !== "closed" || savedAddresses.length === 0) {
-      const saved = validateAndSaveInlineAddress()
+      const saved = await validateAndSaveInlineAddress()
       if (!saved) return
       chosenCustomer = {
         name: saved.recipientName,
@@ -517,9 +542,10 @@ export default function OnlineCheckoutModal() {
 
     setSubmittingOrder(true)
     try {
+      const authHeaders = await buildCustomerAuthHeaders()
       const res = await fetch("/api/orders", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: authHeaders || { "Content-Type": "application/json" },
         body: JSON.stringify({
           items: itemsToOrder,
           couponCode,
@@ -1304,13 +1330,14 @@ export default function OnlineCheckoutModal() {
                     </button>
                     <button
                       type="button"
+                      disabled={savingAddress}
                       onClick={() => {
                         setError(null)
-                        validateAndSaveInlineAddress()
+                        void validateAndSaveInlineAddress()
                       }}
-                      className="flex-1 py-2 rounded-xl bg-[#173B65] hover:bg-[#122E50] text-white text-xs font-semibold"
+                      className="flex-1 py-2 rounded-xl bg-[#173B65] hover:bg-[#122E50] text-white text-xs font-semibold disabled:opacity-60"
                     >
-                      Save Address Card
+                      {savingAddress ? "Saving Address..." : "Save Address Card"}
                     </button>
                   </div>
                 )}
@@ -1565,7 +1592,7 @@ export default function OnlineCheckoutModal() {
                       >
                         <Smartphone className="w-3.5 h-3.5 text-[#173B65]" />
                         <span className="text-[11px] font-bold text-[#252B35]">
-                          UPI / QR
+                          UPI Payment
                         </span>
                       </button>
                       <button

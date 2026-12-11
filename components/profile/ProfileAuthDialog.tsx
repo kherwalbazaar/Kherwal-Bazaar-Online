@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react"
 import type { ConfirmationResult } from "firebase/auth"
-import { Smartphone, Mail, ShieldCheck, Loader2, Lock } from "lucide-react"
+import { Smartphone, ShieldCheck, Loader2, Lock } from "lucide-react"
 import {
   Dialog,
   DialogContent,
@@ -20,7 +20,10 @@ import {
   isSupabaseConfigured,
   signInWithSupabaseGoogle,
 } from "@/lib/supabaseClient"
-import { persistCustomerProfile } from "@/lib/supabaseService"
+import {
+  MOBILE_OTP_LOGIN_ACTIVE,
+  persistCustomerProfile,
+} from "@/lib/supabaseService"
 import { useApp } from "@/components/AppProvider"
 
 interface ProfileAuthDialogProps {
@@ -45,7 +48,9 @@ export default function ProfileAuthDialog({
     authSettingsLoaded,
   } = useApp()
 
-  const phoneEnabled = customerAuthSettings.phoneOtpEnabled
+  // Mobile OTP remains inactive while MOBILE_OTP_LOGIN_ACTIVE is false
+  const phoneEnabled =
+    MOBILE_OTP_LOGIN_ACTIVE && customerAuthSettings.phoneOtpEnabled
   const googleEnabled = customerAuthSettings.googleSignInEnabled
   const bothDisabled = authSettingsLoaded && !phoneEnabled && !googleEnabled
 
@@ -74,7 +79,7 @@ export default function ProfileAuthDialog({
     })
   const firebaseReady = isFirebaseAuthConfigured()
 
-  const [mode, setMode] = useState<"phone" | "google">("phone")
+  const [mode, setMode] = useState<"google" | "phone">("google")
   const [name, setName] = useState(
     profile.name === "Guest User" ? "" : profile.name
   )
@@ -84,6 +89,15 @@ export default function ProfileAuthDialog({
   const [confirmation, setConfirmation] = useState<ConfirmationResult | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (open) {
+      setMode("google")
+      setError(null)
+      setConfirmation(null)
+      setOtp("")
+    }
+  }, [open])
 
   useEffect(() => {
     if (!authSettingsLoaded) return
@@ -226,208 +240,244 @@ export default function ProfileAuthDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-sm rounded-3xl">
-        <DialogHeader>
-          <DialogTitle className="text-[#173B65]">
-            Sign In to Kherwal Bazaar
-          </DialogTitle>
-          <DialogDescription>
-            Sync your saved addresses, cart, wishlist, and order history.
-          </DialogDescription>
-        </DialogHeader>
-
-        {!authSettingsLoaded ? (
-          <div className="py-8 flex flex-col items-center justify-center gap-2 text-xs text-[#6B7280]">
-            <Loader2 className="w-5 h-5 animate-spin text-[#173B65]" />
-            <span>Loading available sign-in methods...</span>
+      <DialogContent className="max-w-sm rounded-3xl p-0 overflow-hidden border-0 shadow-2xl">
+        <div className="brand-header-bg px-6 pt-6 pb-5 text-white">
+          <div className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-2.5 py-1 text-[10px] font-semibold mb-2.5">
+            <ShieldCheck className="w-3.5 h-3.5 text-[#34D399]" />
+            <span>Secure Account Access</span>
           </div>
-        ) : bothDisabled ? (
-          <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-center space-y-2">
-            <div className="mx-auto w-10 h-10 rounded-full bg-amber-100 text-amber-700 flex items-center justify-center">
-              <Lock className="w-5 h-5" />
+          <DialogHeader className="text-left space-y-1">
+            <DialogTitle className="text-white text-lg font-extrabold tracking-tight">
+              Login or Sign Up
+            </DialogTitle>
+            <DialogDescription className="text-white/80 text-xs leading-relaxed">
+              Sign in to save delivery addresses, track orders, and sync your
+              account across devices.
+            </DialogDescription>
+          </DialogHeader>
+        </div>
+
+        <div className="p-6 space-y-4 bg-white">
+          {!authSettingsLoaded ? (
+            <div className="py-8 flex flex-col items-center justify-center gap-2 text-xs text-[#6B7280]">
+              <Loader2 className="w-5 h-5 animate-spin text-[#173B65]" />
+              <span>Loading available sign-in methods...</span>
             </div>
-            <p className="text-xs font-bold text-amber-900">
-              Customer Login &amp; Registration Disabled
-            </p>
-            <p className="text-[11px] text-amber-800 leading-relaxed">
-              Customer login and new account registration are currently disabled by the store administrator.
-            </p>
-          </div>
-        ) : (
-          <>
-            {phoneEnabled && googleEnabled && (
-              <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-[#F3F6F9] p-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMode("phone")
-                    setError(null)
-                  }}
-                  className={`py-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition ${
-                    mode === "phone"
-                      ? "bg-white text-[#173B65] shadow-xs"
-                      : "text-[#6B7280] hover:text-[#252B35]"
-                  }`}
-                >
-                  <Smartphone className="w-3.5 h-3.5" />
-                  <span>{firebaseReady ? "Phone OTP" : "Mobile Sign In"}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMode("google")
-                    setError(null)
-                  }}
-                  className={`py-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition ${
-                    mode === "google"
-                      ? "bg-white text-[#173B65] shadow-xs"
-                      : "text-[#6B7280] hover:text-[#252B35]"
-                  }`}
-                >
-                  <Mail className="w-3.5 h-3.5" />
-                  <span>Google</span>
-                </button>
+          ) : bothDisabled ? (
+            <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-center space-y-2">
+              <div className="mx-auto w-10 h-10 rounded-full bg-amber-100 text-amber-700 flex items-center justify-center">
+                <Lock className="w-5 h-5" />
               </div>
-            )}
-
-            {phoneEnabled && (!googleEnabled || mode === "phone") ? (
-              <form onSubmit={handlePhoneSubmit} className="space-y-3">
-                <div>
-                  <label
-                    htmlFor="auth-name"
-                    className="block text-[11px] font-semibold text-[#252B35] mb-1"
+              <p className="text-xs font-bold text-amber-900">
+                Customer Login &amp; Registration Disabled
+              </p>
+              <p className="text-[11px] text-amber-800 leading-relaxed">
+                Customer login and new account registration are currently disabled
+                by the store administrator.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {/* Primary Option 1: Google Sign-In prominently at the top */}
+              {googleEnabled && (
+                <div className="space-y-2.5">
+                  <button
+                    type="button"
+                    onClick={handleGoogleSignIn}
+                    disabled={busy}
+                    className="w-full h-12 rounded-2xl border border-[#D1D5DB] bg-white hover:bg-[#F8FAFC] hover:border-[#173B65]/40 text-[#1F2937] font-bold text-sm shadow-sm transition flex items-center justify-center gap-2.5 active:scale-[0.99] disabled:opacity-60"
                   >
-                    Full Name {!firebaseReady && <span className="text-red-500">*</span>}
-                  </label>
-                  <input
-                    id="auth-name"
-                    type="text"
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="Enter your name"
-                    className="w-full px-3 py-2.5 rounded-xl border border-[#E5E7EB] bg-[#F3F6F9] text-xs text-[#252B35] focus:bg-white focus:border-[#173B65] outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="auth-phone"
-                    className="block text-[11px] font-semibold text-[#252B35] mb-1"
-                  >
-                    Mobile Number <span className="text-red-500">*</span>
-                  </label>
-                  <input
-                    id="auth-phone"
-                    type="tel"
-                    inputMode="numeric"
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    disabled={Boolean(confirmation)}
-                    placeholder="10-digit mobile number"
-                    className="w-full px-3 py-2.5 rounded-xl border border-[#E5E7EB] bg-[#F3F6F9] text-xs text-[#252B35] focus:bg-white focus:border-[#173B65] outline-none disabled:opacity-60"
-                    required
-                  />
-                </div>
-
-                {!confirmation && (
-                  <div>
-                    <label
-                      htmlFor="auth-email"
-                      className="block text-[11px] font-semibold text-[#252B35] mb-1"
-                    >
-                      Email <span className="text-[#6B7280] font-normal">(optional)</span>
-                    </label>
-                    <input
-                      id="auth-email"
-                      type="email"
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="you@example.com"
-                      className="w-full px-3 py-2.5 rounded-xl border border-[#E5E7EB] bg-[#F3F6F9] text-xs text-[#252B35] focus:bg-white focus:border-[#173B65] outline-none"
-                    />
-                  </div>
-                )}
-
-                {firebaseReady && confirmation && (
-                  <div>
-                    <label
-                      htmlFor="auth-otp"
-                      className="block text-[11px] font-semibold text-[#252B35] mb-1"
-                    >
-                      Enter 6-Digit OTP <span className="text-red-500">*</span>
-                    </label>
-                    <input
-                      id="auth-otp"
-                      type="text"
-                      inputMode="numeric"
-                      value={otp}
-                      onChange={(e) => setOtp(e.target.value)}
-                      placeholder="6-digit OTP"
-                      className="w-full px-3 py-2.5 rounded-xl border border-[#E5E7EB] bg-[#F3F6F9] text-xs text-[#252B35] focus:bg-white focus:border-[#173B65] outline-none"
-                      required
-                    />
-                  </div>
-                )}
-
-                {!firebaseReady && (
-                  <p className="text-[11px] text-[#6B7280] bg-[#F3F6F9] rounded-xl px-3 py-2 flex items-start gap-2">
-                    <ShieldCheck className="w-4 h-4 text-[#087F5B] shrink-0 mt-0.5" />
-                    <span>
-                      Signs in directly on this device and syncs your local addresses,
-                      cart, wishlist, and orders. SMS OTP activates once Firebase keys
-                      are configured.
-                    </span>
+                    {busy ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-[#173B65]" />
+                    ) : (
+                      <svg
+                        className="w-5 h-5 shrink-0"
+                        viewBox="0 0 24 24"
+                        aria-hidden="true"
+                      >
+                        <path
+                          fill="#EA4335"
+                          d="M12 10.2v3.9h5.5c-.24 1.25-.96 2.31-2.04 3.02l3.3 2.56c1.92-1.77 3.04-4.38 3.04-7.48 0-.72-.06-1.41-.19-2.07H12Z"
+                        />
+                        <path
+                          fill="#34A853"
+                          d="M12 22c2.7 0 4.96-.9 6.62-2.42l-3.3-2.56c-.91.61-2.07.98-3.32.98-2.55 0-4.72-1.72-5.49-4.04H3.1v2.64A10 10 0 0 0 12 22Z"
+                        />
+                        <path
+                          fill="#4A90E2"
+                          d="M6.51 13.96A5.99 5.99 0 0 1 6.2 12c0-.68.12-1.34.31-1.96V7.4H3.1A10 10 0 0 0 2 12c0 1.61.39 3.13 1.1 4.6l3.41-2.64Z"
+                        />
+                        <path
+                          fill="#FBBC05"
+                          d="M12 6c1.47 0 2.79.51 3.83 1.5l2.87-2.87C16.95 2.99 14.7 2 12 2A10 10 0 0 0 3.1 7.4l3.41 2.64C7.28 7.72 9.45 6 12 6Z"
+                        />
+                      </svg>
+                    )}
+                    <span>Continue with Google</span>
+                  </button>
+                  <p className="text-[11px] text-center text-[#6B7280]">
+                    Recommended · Instant 1-tap login &amp; signup
                   </p>
-                )}
+                </div>
+              )}
 
-                {error && (
-                  <div className="rounded-xl bg-red-50 border border-red-200 px-3 py-2 text-xs font-medium text-red-700">
-                    {error}
-                  </div>
-                )}
-
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="w-full bg-[#173B65] hover:bg-[#122E50] text-white font-semibold py-2.5 rounded-xl text-sm transition flex items-center justify-center gap-2 disabled:opacity-60"
-                >
-                  {busy && <Loader2 className="w-4 h-4 animate-spin" />}
-                  <span>
-                    {firebaseReady
-                      ? confirmation
-                        ? "Verify OTP & Sign In"
-                        : "Send OTP"
-                      : "Continue & Sync Account"}
-                  </span>
-                </button>
-                <div id="kb-recaptcha-container" />
-              </form>
-            ) : (
-              <div className="space-y-3 pt-1">
-                <p className="text-xs text-[#6B7280] leading-relaxed">
-                  Sign in with your Google account to sync your profile, addresses,
-                  wishlist, and orders across sessions.
-                </p>
-
-                {error && (
-                  <div className="rounded-xl bg-red-50 border border-red-200 px-3 py-2 text-xs font-medium text-red-700">
-                    {error}
-                  </div>
-                )}
-
-                <button
-                  type="button"
-                  onClick={handleGoogleSignIn}
-                  disabled={busy}
-                  className="w-full border border-[#E5E7EB] bg-white hover:bg-[#F3F6F9] text-[#252B35] font-semibold py-2.5 rounded-xl text-sm transition flex items-center justify-center gap-2 disabled:opacity-60"
-                >
-                  {busy && <Loader2 className="w-4 h-4 animate-spin" />}
-                  <span>Continue with Google</span>
-                </button>
+              {/* Divider */}
+              <div className="flex items-center gap-2.5 text-[10px] font-semibold uppercase tracking-wider text-[#9CA3AF]">
+                <span className="h-px flex-1 bg-[#E5E7EB]" />
+                <span>or</span>
+                <span className="h-px flex-1 bg-[#E5E7EB]" />
               </div>
-            )}
-          </>
-        )}
+
+              {/* Secondary Option 2: Mobile Number / OTP (disabled & inactive for now, ready for future enablement) */}
+              {phoneEnabled ? (
+                <div className="space-y-3">
+                  {googleEnabled && mode !== "phone" ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMode("phone")
+                        setError(null)
+                      }}
+                      className="w-full h-11 rounded-2xl border border-[#E5E7EB] bg-[#F3F6F9] hover:bg-[#E5E7EB]/70 text-[#173B65] font-semibold text-xs flex items-center justify-center gap-2 transition"
+                    >
+                      <Smartphone className="w-4 h-4" />
+                      <span>
+                        {firebaseReady ? "Continue with Mobile OTP" : "Mobile Sign In"}
+                      </span>
+                    </button>
+                  ) : (
+                    <form onSubmit={handlePhoneSubmit} className="space-y-3">
+                      <div>
+                        <label
+                          htmlFor="auth-name"
+                          className="block text-[11px] font-semibold text-[#252B35] mb-1"
+                        >
+                          Full Name{" "}
+                          {!firebaseReady && <span className="text-red-500">*</span>}
+                        </label>
+                        <input
+                          id="auth-name"
+                          type="text"
+                          value={name}
+                          onChange={(e) => setName(e.target.value)}
+                          placeholder="Enter your name"
+                          className="w-full px-3 py-2.5 rounded-xl border border-[#E5E7EB] bg-[#F3F6F9] text-xs text-[#252B35] focus:bg-white focus:border-[#173B65] outline-none"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="auth-phone"
+                          className="block text-[11px] font-semibold text-[#252B35] mb-1"
+                        >
+                          Mobile Number <span className="text-red-500">*</span>
+                        </label>
+                        <input
+                          id="auth-phone"
+                          type="tel"
+                          inputMode="numeric"
+                          value={phone}
+                          onChange={(e) => setPhone(e.target.value)}
+                          disabled={Boolean(confirmation)}
+                          placeholder="10-digit mobile number"
+                          className="w-full px-3 py-2.5 rounded-xl border border-[#E5E7EB] bg-[#F3F6F9] text-xs text-[#252B35] focus:bg-white focus:border-[#173B65] outline-none disabled:opacity-60"
+                          required
+                        />
+                      </div>
+
+                      {!confirmation && (
+                        <div>
+                          <label
+                            htmlFor="auth-email"
+                            className="block text-[11px] font-semibold text-[#252B35] mb-1"
+                          >
+                            Email{" "}
+                            <span className="text-[#6B7280] font-normal">
+                              (optional)
+                            </span>
+                          </label>
+                          <input
+                            id="auth-email"
+                            type="email"
+                            value={email}
+                            onChange={(e) => setEmail(e.target.value)}
+                            placeholder="you@example.com"
+                            className="w-full px-3 py-2.5 rounded-xl border border-[#E5E7EB] bg-[#F3F6F9] text-xs text-[#252B35] focus:bg-white focus:border-[#173B65] outline-none"
+                          />
+                        </div>
+                      )}
+
+                      {firebaseReady && confirmation && (
+                        <div>
+                          <label
+                            htmlFor="auth-otp"
+                            className="block text-[11px] font-semibold text-[#252B35] mb-1"
+                          >
+                            Enter 6-Digit OTP <span className="text-red-500">*</span>
+                          </label>
+                          <input
+                            id="auth-otp"
+                            type="text"
+                            inputMode="numeric"
+                            value={otp}
+                            onChange={(e) => setOtp(e.target.value)}
+                            placeholder="6-digit OTP"
+                            className="w-full px-3 py-2.5 rounded-xl border border-[#E5E7EB] bg-[#F3F6F9] text-xs text-[#252B35] focus:bg-white focus:border-[#173B65] outline-none"
+                            required
+                          />
+                        </div>
+                      )}
+
+                      <button
+                        type="submit"
+                        disabled={busy}
+                        className="w-full bg-[#173B65] hover:bg-[#122E50] text-white font-semibold py-2.5 rounded-xl text-sm transition flex items-center justify-center gap-2 disabled:opacity-60"
+                      >
+                        {busy && <Loader2 className="w-4 h-4 animate-spin" />}
+                        <span>
+                          {firebaseReady
+                            ? confirmation
+                              ? "Verify OTP & Sign In"
+                              : "Send OTP"
+                            : "Continue & Sync Account"}
+                        </span>
+                      </button>
+                      <div id="kb-recaptcha-container" />
+                    </form>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <button
+                    type="button"
+                    disabled
+                    aria-disabled="true"
+                    className="w-full h-11 rounded-2xl border border-dashed border-[#D1D5DB] bg-[#F3F6F9] text-[#6B7280] font-semibold text-xs flex items-center justify-between px-3.5 cursor-not-allowed opacity-70"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Smartphone className="w-4 h-4 shrink-0" />
+                      <span>Mobile Number (OTP)</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1 rounded-full bg-white border border-[#E5E7EB] px-2 py-0.5 text-[10px] font-bold text-[#6B7280]">
+                      <Lock className="w-2.5 h-2.5" />
+                      Unavailable
+                    </span>
+                  </button>
+                  <p className="text-[11px] text-center text-[#6B7280] leading-relaxed">
+                    Mobile OTP login is currently disabled. Please continue with
+                    Google above.
+                  </p>
+                </div>
+              )}
+
+              {error && (
+                <div className="rounded-xl bg-red-50 border border-red-200 px-3 py-2 text-xs font-medium text-red-700">
+                  {error}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       </DialogContent>
     </Dialog>
   )

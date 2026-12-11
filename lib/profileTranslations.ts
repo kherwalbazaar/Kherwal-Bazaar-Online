@@ -36,6 +36,7 @@ export type ProfileCopy = {
   termsConditions: string
   clearGuestData: string
   signOut: string
+  deleteAccount: string
 }
 
 export const PROFILE_COPY: Record<AppLanguage, ProfileCopy> = {
@@ -65,6 +66,7 @@ export const PROFILE_COPY: Record<AppLanguage, ProfileCopy> = {
     termsConditions: "Terms & Conditions",
     clearGuestData: "Clear Guest Data / Reset",
     signOut: "Sign Out",
+    deleteAccount: "Delete Account",
   },
   or: {
     guestSubtitle: "ଠିକଣା, ୱିଶଲିଷ୍ଟ ଓ ଅର୍ଡର ସିଙ୍କ କରିବାକୁ ସାଇନ୍ ଇନ୍ କରନ୍ତୁ",
@@ -92,6 +94,7 @@ export const PROFILE_COPY: Record<AppLanguage, ProfileCopy> = {
     termsConditions: "ନିୟମ ଓ ସର୍ତ୍ତାବଳୀ",
     clearGuestData: "ଗେଷ୍ଟ ଡାଟା ସଫା / ରିସେଟ୍",
     signOut: "ସାଇନ୍ ଆଉଟ୍",
+    deleteAccount: "ଆକାଉଣ୍ଟ ଡିଲିଟ୍ କରନ୍ତୁ",
   },
   sat: {
     guestSubtitle: "ᱴᱷᱤᱠᱟᱹᱱᱟ, ᱣᱤᱥᱞᱤᱥᱴ ᱟᱨ ᱚᱨᱰᱟᱨ ᱥᱤᱸᱠ ᱞᱟᱹᱜᱤᱫ ᱥᱟᱭᱤᱱ ᱤᱱ ᱢᱮ",
@@ -119,5 +122,6 @@ export const PROFILE_COPY: Record<AppLanguage, ProfileCopy> = {
     termsConditions: "ᱱᱤᱭᱚᱢ ᱟᱨ ᱥᱚᱨᱛᱚᱠᱚ",
     clearGuestData: "ᱜᱮᱥᱴ ᱰᱟᱴᱟ ᱥᱟᱯᱷᱟ / ᱨᱤᱥᱮᱴ",
     signOut: "ᱥᱟᱭᱤᱱ ᱟᱣᱩᱴ",
+    deleteAccount: "ᱮᱠᱟᱣᱩᱱᱴ ᱢᱮᱴᱟᱣ",
   },
 }

@@ -6,7 +6,6 @@ import {
   ChevronRight,
   PackageCheck,
   PackageSearch,
-  Ruler,
   TicketPercent,
   Plus,
   Pencil,
@@ -20,9 +19,12 @@ import {
   Phone,
   Mail,
   Wallet,
+  AlertTriangle,
+  Loader2,
+  MapPin,
+  UserRound,
 } from "lucide-react"
 import { useApp } from "@/components/AppProvider"
-import { persistCustomerProfile } from "@/lib/supabaseService"
 import ProfileAvatar from "@/components/ProfileAvatar"
 import AddressForm from "@/components/AddressForm"
 import AddressLabelBadge, {
@@ -35,7 +37,6 @@ import {
   LanguageDialog,
   NotificationsDialog,
   RefundPreferenceDialog,
-  SizesAndFitDialog,
   TrackOrderDialog,
   WalletDialog,
   type InfoPolicyTopic,
@@ -79,14 +80,13 @@ export default function ProfilePage() {
     updateProfile,
     syncProfileNow,
     isAuthenticated,
+    hydrated,
     supabaseVerified,
     supabaseSyncError,
     markSupabaseSynced,
     requireProfileForAction,
-    signInAccount,
     signOutAccount,
-    clearGuestData,
-    garmentSizes,
+    deleteAccount,
     refundPreference,
     appLanguage,
     notificationPrefs,
@@ -95,6 +95,7 @@ export default function ProfilePage() {
     updateSavedAddress,
     deleteSavedAddress,
     setDefaultAddress,
+    showFeedbackToast,
     orders,
     walletBalance,
     walletTransactions,
@@ -121,13 +122,16 @@ export default function ProfilePage() {
   const [addressModalOpen, setAddressModalOpen] = useState(false)
   const [editingAddressId, setEditingAddressId] = useState<string | null>(null)
   const [trackOpen, setTrackOpen] = useState(false)
-  const [sizesOpen, setSizesOpen] = useState(false)
   const [couponsOpen, setCouponsOpen] = useState(false)
   const [refundOpen, setRefundOpen] = useState(false)
   const [languageOpen, setLanguageOpen] = useState(false)
   const [notificationsOpen, setNotificationsOpen] = useState(false)
   const [walletOpen, setWalletOpen] = useState(false)
   const [infoModal, setInfoModal] = useState<InfoPolicyTopic>(null)
+  const [deleteAccountOpen, setDeleteAccountOpen] = useState(false)
+  const [deletingAccount, setDeletingAccount] = useState(false)
+  const [deleteAccountError, setDeleteAccountError] = useState<string | null>(null)
+  const [signingOut, setSigningOut] = useState(false)
 
   // Account quick edit state
   const [accountName, setAccountName] = useState(profile.name)
@@ -153,8 +157,13 @@ export default function ProfilePage() {
     hasBlocks: true,
   })
   const [formError, setFormError] = useState<string | null>(null)
+  const [savingAddress, setSavingAddress] = useState(false)
 
   const openProfileEdit = () => {
+    if (!isAuthenticated) {
+      setAuthDialogOpen(true)
+      return
+    }
     setAccountName(profile.name)
     setAccountPhone(profile.phone)
     setAccountEmail(profile.email || "")
@@ -164,11 +173,10 @@ export default function ProfilePage() {
 
   const saveAccount = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (savingAccount) return
+    if (savingAccount || !isAuthenticated) return
     setAccountError(null)
 
-    const cleanName =
-      accountName.trim() || (isAuthenticated ? "Kherwal Member" : "Guest User")
+    const cleanName = accountName.trim() || "Kherwal Member"
     const rawPhone = accountPhone.trim()
     const digits = rawPhone.replace(/\D/g, "")
     if (rawPhone && digits.length < 10) {
@@ -180,44 +188,12 @@ export default function ProfilePage() {
 
     setSavingAccount(true)
     try {
-      if (!isAuthenticated && cleanPhone.length === 10 && cleanName !== "Guest User") {
-        signInAccount({
-          provider: "phone",
-          name: cleanName,
-          phone: cleanPhone,
-          email: cleanEmail,
-          skipAutoSync: true,
-        })
-        const saved = await persistCustomerProfile({
-          key: cleanPhone,
-          name: cleanName,
-          phone: cleanPhone,
-          email: cleanEmail,
-          authProvider: "phone",
-          address: profile.address,
-          structuredAddress: profile.structuredAddress,
-          savedAddresses,
-          garmentSizes,
-          refundPreference,
-          appLanguage,
-          notificationPrefs,
-        })
-        markSupabaseSynced(saved.ok, saved.error)
-        if (!saved.ok) {
-          setAccountError(
-            saved.error || "Could not save profile to database. Please try again."
-          )
-          return
-        }
-        setProfileOpen(false)
-        return
-      }
       const result = await updateProfile({
         name: cleanName,
         phone: cleanPhone,
         email: cleanEmail,
       })
-      if (isAuthenticated && !result.ok) {
+      if (!result.ok) {
         setAccountError(
           result.error || "Could not save profile to database. Please try again."
         )
@@ -282,8 +258,9 @@ export default function ProfilePage() {
     setAddressModalOpen(true)
   }
 
-  const saveAddress = (e: React.FormEvent) => {
+  const saveAddress = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (savingAddress) return
     setFormError(null)
 
     const resolvedLabel =
@@ -313,41 +290,95 @@ export default function ProfilePage() {
       pinCode: structuredInput.pinCode.trim(),
     }
 
-    if (editingAddressId) {
-      updateSavedAddress(editingAddressId, {
-        label: resolvedLabel,
-        recipientName: addrName.trim(),
-        phone: addrPhone.trim(),
-        structuredAddress: cleanStruct,
-        isDefault: addrDefault,
-      })
-    } else {
-      addSavedAddress({
-        label: resolvedLabel,
-        recipientName: addrName.trim(),
-        phone: addrPhone.trim(),
-        structuredAddress: cleanStruct,
-        isDefault: addrDefault,
-      })
+    setSavingAddress(true)
+    try {
+      if (editingAddressId) {
+        const res = await updateSavedAddress(editingAddressId, {
+          label: resolvedLabel,
+          recipientName: addrName.trim(),
+          phone: addrPhone.trim(),
+          structuredAddress: cleanStruct,
+          isDefault: addrDefault,
+        })
+        if (!res.ok) {
+          const msg =
+            res.error || "Could not update address in database. Please try again."
+          setFormError(msg)
+          showFeedbackToast("error", msg)
+          return
+        }
+        setAddressModalOpen(false)
+        if (isAuthenticated) {
+          showFeedbackToast("success", "Your address updated successfully!")
+        }
+      } else {
+        const res = await addSavedAddress({
+          label: resolvedLabel,
+          recipientName: addrName.trim(),
+          phone: addrPhone.trim(),
+          structuredAddress: cleanStruct,
+          isDefault: addrDefault,
+        })
+        if (!res.ok) {
+          const msg =
+            res.error || "Could not save address to database. Please try again."
+          setFormError(msg)
+          showFeedbackToast("error", msg)
+          return
+        }
+        setAddressModalOpen(false)
+        if (isAuthenticated) {
+          showFeedbackToast("success", "Your address saved successfully!")
+        }
+      }
+    } finally {
+      setSavingAddress(false)
     }
-    setAddressModalOpen(false)
   }
 
   const handlePrimaryBottomAction = async () => {
-    if (isAuthenticated) {
-      await signOutAccount()
-    } else {
-      clearGuestData()
+    if (!isAuthenticated || signingOut) return
+    setSigningOut(true)
+    try {
+      const res = await signOutAccount()
+      if (!res.ok) {
+        showFeedbackToast(
+          "error",
+          res.error || "Could not log out cleanly. Please try again."
+        )
+        return
+      }
+      showFeedbackToast(
+        "success",
+        "Logged out and removed saved addresses from your account."
+      )
+    } finally {
+      setSigningOut(false)
     }
   }
 
-  const sizeSummary = [
-    garmentSizes.topShirt && `Top ${garmentSizes.topShirt}`,
-    garmentSizes.bottomTrouser && `Bottom ${garmentSizes.bottomTrouser}`,
-    garmentSizes.footwear,
-  ]
-    .filter(Boolean)
-    .join(" · ")
+  const handleConfirmDeleteAccount = async () => {
+    if (deletingAccount) return
+    setDeleteAccountError(null)
+    setDeletingAccount(true)
+    try {
+      const res = await deleteAccount()
+      if (!res.ok) {
+        setDeleteAccountError(
+          res.error ||
+            "Could not permanently delete your account. Please try again."
+        )
+        return
+      }
+      setDeleteAccountOpen(false)
+      showFeedbackToast(
+        "success",
+        "Your account and all saved addresses have been permanently deleted."
+      )
+    } finally {
+      setDeletingAccount(false)
+    }
+  }
 
   const refundSummary =
     refundPreference.method === "UPI"
@@ -364,6 +395,70 @@ export default function ProfilePage() {
         : notificationPrefs.offersAndPromos
           ? "Offers only"
           : "Muted"
+
+  if (!hydrated) {
+    return (
+      <div className="max-w-md mx-auto min-h-screen brand-header-bg shadow-xl flex items-center justify-center px-5 pb-24">
+        <Loader2 className="w-7 h-7 animate-spin text-white/80" />
+      </div>
+    )
+  }
+
+  if (!isAuthenticated) {
+    const loginDisabled =
+      authSettingsLoaded && !customerAuthSettings.googleSignInEnabled
+
+    return (
+      <div className="max-w-md mx-auto min-h-screen brand-header-bg shadow-xl flex flex-col justify-center px-5 py-10 pb-28">
+        <div className="bg-white rounded-3xl p-6 sm:p-7 shadow-2xl border border-white/20 text-center space-y-5">
+          <div className="mx-auto w-16 h-16 rounded-full bg-[#EEF3F8] border border-[#173B65]/15 flex items-center justify-center text-[#173B65]">
+            <UserRound className="w-8 h-8" />
+          </div>
+
+          <div className="space-y-1.5">
+            <h1 className="text-lg font-extrabold text-[#173B65]">
+              Login or Create Your Profile
+            </h1>
+            <p className="text-xs text-[#6B7280] leading-relaxed">
+              Sign in to access your profile, manage delivery addresses, track
+              orders, and use your Kherwal Wallet.
+            </p>
+          </div>
+
+          <div className="rounded-2xl bg-[#F3F6F9] border border-[#E5E7EB]/80 p-3.5 text-left space-y-2.5 text-xs text-[#252B35]">
+            <div className="flex items-center gap-2.5">
+              <MapPin className="w-4 h-4 text-[#087F5B] shrink-0" />
+              <span>Save &amp; manage delivery addresses for quick checkout</span>
+            </div>
+            <div className="flex items-center gap-2.5">
+              <PackageCheck className="w-4 h-4 text-[#173B65] shrink-0" />
+              <span>View order history, live tracking &amp; coupons</span>
+            </div>
+            <div className="flex items-center gap-2.5">
+              <ShieldCheck className="w-4 h-4 text-[#087F5B] shrink-0" />
+              <span>Instant 1-tap Google sign-in synced across devices</span>
+            </div>
+          </div>
+
+          {loginDisabled ? (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-semibold text-amber-800">
+              Customer login &amp; registration are currently disabled by the
+              store.
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setAuthDialogOpen(true)}
+              className="w-full bg-[#173B65] hover:bg-[#122E50] text-white font-bold text-sm py-3.5 px-5 rounded-2xl shadow-md flex items-center justify-center gap-2 transition active:scale-[0.99]"
+            >
+              <LogIn className="w-4 h-4" />
+              <span>{copy.loginCta}</span>
+            </button>
+          )}
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className="max-w-md mx-auto min-h-screen brand-header-bg shadow-xl flex flex-col">
@@ -487,7 +582,6 @@ export default function ProfilePage() {
 
         {!isAuthenticated && (
           authSettingsLoaded &&
-          !customerAuthSettings.phoneOtpEnabled &&
           !customerAuthSettings.googleSignInEnabled ? (
             <div className="rounded-xl border border-amber-300/40 bg-amber-500/20 px-3 py-2 text-center text-[11px] font-semibold text-amber-100">
               Customer login &amp; registration are currently disabled by the store.
@@ -665,10 +759,10 @@ export default function ProfilePage() {
           >
             {copy.myServices}
           </h2>
-          <div className="grid grid-cols-4 gap-2 mt-3 text-center">
+          <div className="grid grid-cols-3 gap-2.5 mt-3 text-center">
             <Link
               href="/orders"
-              className="flex flex-col items-center gap-1.5 py-2 px-1 rounded-2xl hover:bg-[#F3F6F9] group transition"
+              className="flex flex-col items-center gap-1.5 py-2.5 px-2 rounded-2xl bg-white border border-[#E5E7EB]/80 hover:border-[#173B65]/30 hover:bg-[#F8FAFC] group transition shadow-2xs"
             >
               <div className="relative w-10 h-10 rounded-xl bg-[#F3F6F9] group-hover:bg-white border border-[#E5E7EB] flex items-center justify-center text-[#173B65]">
                 <PackageCheck className="w-5 h-5 stroke-[1.8]" />
@@ -686,7 +780,7 @@ export default function ProfilePage() {
             <button
               type="button"
               onClick={() => setTrackOpen(true)}
-              className="flex flex-col items-center gap-1.5 py-2 px-1 rounded-2xl hover:bg-[#F3F6F9] group transition"
+              className="flex flex-col items-center gap-1.5 py-2.5 px-2 rounded-2xl bg-white border border-[#E5E7EB]/80 hover:border-[#173B65]/30 hover:bg-[#F8FAFC] group transition shadow-2xs"
             >
               <div className="w-10 h-10 rounded-xl bg-[#F3F6F9] group-hover:bg-white border border-[#E5E7EB] flex items-center justify-center text-[#173B65]">
                 <PackageSearch className="w-5 h-5 stroke-[1.8]" />
@@ -698,21 +792,8 @@ export default function ProfilePage() {
 
             <button
               type="button"
-              onClick={() => setSizesOpen(true)}
-              className="flex flex-col items-center gap-1.5 py-2 px-1 rounded-2xl hover:bg-[#F3F6F9] group transition"
-            >
-              <div className="w-10 h-10 rounded-xl bg-[#F3F6F9] group-hover:bg-white border border-[#E5E7EB] flex items-center justify-center text-[#173B65]">
-                <Ruler className="w-5 h-5 stroke-[1.8]" />
-              </div>
-              <span className="text-[11px] text-[#252B35] font-medium leading-tight">
-                {copy.mySizes}
-              </span>
-            </button>
-
-            <button
-              type="button"
               onClick={() => setCouponsOpen(true)}
-              className="flex flex-col items-center gap-1.5 py-2 px-1 rounded-2xl hover:bg-[#F3F6F9] group transition"
+              className="flex flex-col items-center gap-1.5 py-2.5 px-2 rounded-2xl bg-white border border-[#E5E7EB]/80 hover:border-[#173B65]/30 hover:bg-[#F8FAFC] group transition shadow-2xs"
             >
               <div className="w-10 h-10 rounded-xl bg-[#F3F6F9] group-hover:bg-white border border-[#E5E7EB] flex items-center justify-center text-[#173B65]">
                 <TicketPercent className="w-5 h-5 stroke-[1.8]" />
@@ -722,11 +803,6 @@ export default function ProfilePage() {
               </span>
             </button>
           </div>
-          {sizeSummary && (
-            <p className="mt-2 text-[11px] text-[#6B7280] bg-[#F3F6F9] rounded-xl px-3 py-1.5">
-              Saved fit: <span className="font-semibold text-[#252B35]">{sizeSummary}</span>
-            </p>
-          )}
         </section>
 
         {/* Settings List */}
@@ -883,15 +959,36 @@ export default function ProfilePage() {
           </div>
         </section>
 
-        {/* Destructive Sign Out / Clear Guest Data Action */}
-        <div className="pt-1">
+        {/* Destructive Sign Out / Clear Guest Data / Delete Account Action */}
+        <div className="pt-1 space-y-2.5">
           <button
             type="button"
+            disabled={signingOut}
             onClick={handlePrimaryBottomAction}
-            className="w-full bg-red-600 hover:bg-red-700 text-white font-semibold text-sm py-3 rounded-full shadow-sm transition active:scale-[0.99]"
+            className="w-full bg-red-600 hover:bg-red-700 text-white font-semibold text-sm py-3 rounded-full shadow-sm transition active:scale-[0.99] disabled:opacity-60 flex items-center justify-center gap-2"
           >
-            {isAuthenticated ? copy.signOut : copy.clearGuestData}
+            {signingOut && <Loader2 className="w-4 h-4 animate-spin" />}
+            <span>
+              {isAuthenticated
+                ? signingOut
+                  ? "Signing Out..."
+                  : copy.signOut
+                : copy.clearGuestData}
+            </span>
           </button>
+
+          {isAuthenticated && (
+            <button
+              type="button"
+              onClick={() => {
+                setDeleteAccountError(null)
+                setDeleteAccountOpen(true)
+              }}
+              className="w-full border border-red-200 bg-red-50/80 hover:bg-red-100 text-red-700 font-semibold text-xs py-2.5 rounded-full transition"
+            >
+              {copy.deleteAccount}
+            </button>
+          )}
         </div>
       </div>
 
@@ -1070,17 +1167,69 @@ export default function ProfilePage() {
 
             <button
               type="submit"
-              className="w-full bg-[#173B65] hover:bg-[#122E50] text-white font-semibold py-2.5 rounded-xl text-sm transition"
+              disabled={savingAddress}
+              className="w-full bg-[#173B65] hover:bg-[#122E50] text-white font-semibold py-2.5 rounded-xl text-sm transition flex items-center justify-center gap-2 disabled:opacity-60"
             >
-              {editingAddressId ? "Update Address" : "Save Address"}
+              {savingAddress && <Loader2 className="w-4 h-4 animate-spin" />}
+              <span>
+                {savingAddress
+                  ? editingAddressId
+                    ? "Updating Address..."
+                    : "Saving Address..."
+                  : editingAddressId
+                    ? "Update Address"
+                    : "Save Address"}
+              </span>
             </button>
           </form>
         </DialogContent>
       </Dialog>
 
+      {/* Permanent Delete Account Confirmation Dialog */}
+      <Dialog open={deleteAccountOpen} onOpenChange={setDeleteAccountOpen}>
+        <DialogContent className="max-w-sm rounded-3xl">
+          <DialogHeader>
+            <DialogTitle className="text-red-700 flex items-center gap-2">
+              <AlertTriangle className="w-5 h-5 shrink-0" />
+              Delete Account Permanently
+            </DialogTitle>
+            <DialogDescription className="text-xs leading-relaxed">
+              This will permanently delete your customer account and all saved
+              delivery addresses from our database. You can always sign in again
+              later and create new addresses.
+            </DialogDescription>
+          </DialogHeader>
+
+          {deleteAccountError && (
+            <div className="rounded-xl bg-red-50 border border-red-200 px-3 py-2 text-xs font-medium text-red-700">
+              {deleteAccountError}
+            </div>
+          )}
+
+          <div className="flex gap-2 pt-1">
+            <button
+              type="button"
+              disabled={deletingAccount}
+              onClick={() => setDeleteAccountOpen(false)}
+              className="flex-1 py-2.5 rounded-xl border border-[#E5E7EB] bg-white hover:bg-[#F3F6F9] text-xs font-semibold text-[#252B35] transition disabled:opacity-60"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={deletingAccount}
+              onClick={handleConfirmDeleteAccount}
+              className="flex-1 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold transition flex items-center justify-center gap-1.5 disabled:opacity-60"
+            >
+              {deletingAccount && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>{deletingAccount ? "Deleting..." : "Delete Account"}</span>
+            </button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
       {/* Services & Settings Dialogs */}
       <TrackOrderDialog open={trackOpen} onOpenChange={setTrackOpen} />
-      <SizesAndFitDialog open={sizesOpen} onOpenChange={setSizesOpen} />
       <CouponsOffersDialog open={couponsOpen} onOpenChange={setCouponsOpen} />
       <RefundPreferenceDialog open={refundOpen} onOpenChange={setRefundOpen} />
       <LanguageDialog open={languageOpen} onOpenChange={setLanguageOpen} />

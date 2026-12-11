@@ -19,18 +19,24 @@ import type {
 import type { AppLanguage } from "@/lib/profileTranslations"
 import { normalizeGuestName } from "@/lib/constants"
 import {
+  getFirebaseIdToken,
   getFirebaseUserPhotoUrl,
   initFirebaseAnalytics,
+  isFirebaseAuthConfigured,
   signOutFirebaseAuth,
   subscribeFirebaseAuth,
 } from "@/lib/firebaseClient"
 import {
   extractSupabaseUserProfile,
+  getSupabaseAccessToken,
   signOutSupabaseAuth,
   subscribeSupabaseAuth,
 } from "@/lib/supabaseClient"
 import {
+  clearCustomerAddressesInDb,
   DEFAULT_CUSTOMER_AUTH_SETTINGS,
+  deleteCustomerAccountInDb,
+  fetchMyOrdersFromServer,
   fetchSupabaseCustomerByIdentity,
   fetchSupabaseCustomerAuthSettings,
   subscribeStorefrontRealtime,
@@ -99,6 +105,12 @@ type SaveAddressInput = {
   isDefault?: boolean
 }
 
+export type FeedbackToast = {
+  id: number
+  type: "success" | "error"
+  message: string
+}
+
 type AppContextValue = {
   cart: CartItem[]
   cartCount: number
@@ -139,7 +151,8 @@ type AppContextValue = {
     photoUrl?: string
     skipAutoSync?: boolean
   }) => void
-  signOutAccount: () => Promise<void>
+  signOutAccount: () => Promise<{ ok: boolean; error?: string }>
+  deleteAccount: () => Promise<{ ok: boolean; error?: string }>
   clearGuestData: () => void
   garmentSizes: GarmentSizes
   updateGarmentSizes: (next: Partial<GarmentSizes>) => void
@@ -150,10 +163,19 @@ type AppContextValue = {
   notificationPrefs: NotificationPreferences
   updateNotificationPrefs: (next: Partial<NotificationPreferences>) => void
   savedAddresses: SavedAddress[]
-  addSavedAddress: (input: SaveAddressInput) => SavedAddress
-  updateSavedAddress: (id: string, input: Partial<SaveAddressInput>) => void
-  deleteSavedAddress: (id: string) => void
-  setDefaultAddress: (id: string) => void
+  addSavedAddress: (
+    input: SaveAddressInput,
+    options?: { skipSync?: boolean }
+  ) => Promise<{ ok: boolean; address?: SavedAddress; error?: string }>
+  updateSavedAddress: (
+    id: string,
+    input: Partial<SaveAddressInput>
+  ) => Promise<{ ok: boolean; error?: string }>
+  deleteSavedAddress: (id: string) => Promise<{ ok: boolean; error?: string }>
+  setDefaultAddress: (id: string) => Promise<{ ok: boolean; error?: string }>
+  feedbackToast: FeedbackToast | null
+  showFeedbackToast: (type: "success" | "error", message: string) => void
+  dismissFeedbackToast: () => void
   paymentSettings: PaymentAndChargeSettings
   refreshPaymentSettings: () => Promise<void>
   customerAuthSettings: CustomerAuthSettings
@@ -208,6 +230,70 @@ const DEFAULT_NOTIFICATION_PREFS: NotificationPreferences = {
   offersAndPromos: true,
 }
 
+const LEGACY_LOCAL_STORAGE_KEYS = [
+  "kb_cart",
+  "kb_coupon",
+  "kb_wishlist",
+  "kb_profile",
+  "kb_auth_session",
+  "kb_onboarding_seen",
+  "kb_garment_sizes",
+  "kb_refund_pref",
+  "kb_app_language",
+  "kb_notification_prefs",
+  "kb_addresses",
+  "kb_order_ids",
+  "kherwal_selected_location",
+] as const
+
+function clearLegacyLocalStorage(): void {
+  if (typeof window === "undefined") return
+  try {
+    for (const k of LEGACY_LOCAL_STORAGE_KEYS) {
+      localStorage.removeItem(k)
+    }
+  } catch {}
+}
+
+function getScopedStorageKey(uid: string, kind: "cart" | "wishlist"): string {
+  return `kb_auth_${kind}_${uid}`
+}
+
+function clearScopedUserStorage(uid?: string | null): void {
+  if (typeof window === "undefined" || !uid) return
+  try {
+    localStorage.removeItem(getScopedStorageKey(uid, "cart"))
+    localStorage.removeItem(getScopedStorageKey(uid, "wishlist"))
+  } catch {}
+}
+
+function readScopedUserStorage<T>(
+  uid: string,
+  kind: "cart" | "wishlist",
+  fallback: T
+): T {
+  if (typeof window === "undefined" || !uid) return fallback
+  try {
+    const raw = localStorage.getItem(getScopedStorageKey(uid, kind))
+    if (!raw) return fallback
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? (parsed as T) : fallback
+  } catch {
+    return fallback
+  }
+}
+
+function writeScopedUserStorage(
+  uid: string,
+  kind: "cart" | "wishlist",
+  value: unknown
+): void {
+  if (typeof window === "undefined" || !uid) return
+  try {
+    localStorage.setItem(getScopedStorageKey(uid, kind), JSON.stringify(value))
+  } catch {}
+}
+
 const AppContext = createContext<AppContextValue | null>(null)
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
@@ -243,7 +329,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [walletTransactions, setWalletTransactions] = useState<WalletTransaction[]>([])
   const [supabaseVerified, setSupabaseVerified] = useState(false)
   const [supabaseSyncError, setSupabaseSyncError] = useState<string | null>(null)
+  const [feedbackToast, setFeedbackToast] = useState<FeedbackToast | null>(null)
+  const [supabaseAuthChecked, setSupabaseAuthChecked] = useState(false)
+  const [firebaseAuthChecked, setFirebaseAuthChecked] = useState(
+    () => !isFirebaseAuthConfigured()
+  )
   const [hydrated, setHydrated] = useState(false)
+  const feedbackToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const lastSyncedProfileKeyRef = useRef<string>("")
   const clearAddressesRef = useRef<boolean>(false)
   const pendingExplicitSyncRef = useRef<boolean>(false)
@@ -251,15 +343,43 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const didInitialVerifyRef = useRef<boolean>(false)
   const profileRef = useRef<UserProfile>(DEFAULT_PROFILE)
   const authSessionRef = useRef<AuthSession | null>(null)
+  const savedAddressesRef = useRef<SavedAddress[]>([])
   const syncProfilePayloadRef = useRef<
     (
       targetProfile: UserProfile,
       targetSession: AuthSession | null,
-      options?: { force?: boolean }
+      options?: {
+        force?: boolean
+        savedAddressesOverride?: SavedAddress[]
+        clearAddressesOverride?: boolean
+      }
     ) => Promise<{ ok: boolean; error?: string }>
   >(async () => ({ ok: true }))
   profileRef.current = profile
   authSessionRef.current = authSession
+  savedAddressesRef.current = savedAddresses
+
+  const dismissFeedbackToast = useCallback(() => {
+    if (feedbackToastTimerRef.current) {
+      clearTimeout(feedbackToastTimerRef.current)
+      feedbackToastTimerRef.current = null
+    }
+    setFeedbackToast(null)
+  }, [])
+
+  const showFeedbackToast = useCallback(
+    (type: "success" | "error", message: string) => {
+      if (feedbackToastTimerRef.current) {
+        clearTimeout(feedbackToastTimerRef.current)
+      }
+      setFeedbackToast({ id: Date.now(), type, message })
+      feedbackToastTimerRef.current = setTimeout(() => {
+        setFeedbackToast(null)
+        feedbackToastTimerRef.current = null
+      }, 3600)
+    },
+    []
+  )
 
   const markSupabaseSynced = useCallback(
     (verified: boolean, error?: string | null) => {
@@ -311,32 +431,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, [])
 
-  const fetchOrdersByIds = useCallback(async (ids: string[]) => {
-    if (!ids.length) {
+  const refreshOrders = useCallback(async () => {
+    if (!authSessionRef.current?.isAuthenticated) {
       setOrders([])
       return
     }
-    try {
-      const res = await fetch(
-        `/api/orders?ids=${encodeURIComponent(ids.join(","))}`,
-        { cache: "no-store" }
-      )
-      if (res.ok) {
-        const json = await res.json()
-        if (Array.isArray(json?.orders)) {
-          setOrders(json.orders)
-        }
-      }
-    } catch {
-      // keep existing state if offline
+    const res = await fetchMyOrdersFromServer()
+    if (res.ok) {
+      setOrders(res.orders as ServerOrderRecord[])
     }
   }, [])
 
-  const refreshOrders = useCallback(async () => {
-    await fetchOrdersByIds(orderIds)
-  }, [fetchOrdersByIds, orderIds])
-
   const refreshWallet = useCallback(async () => {
+    if (!authSessionRef.current?.isAuthenticated) {
+      setWalletBalance(0)
+      setWalletTransactions([])
+      return
+    }
     const uid = (profile.uid || authSession?.uid || "").trim()
     const email = (profile.email || authSession?.email || "").trim()
     const phone = (profile.phone || authSession?.phone || "").trim()
@@ -369,180 +480,89 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     authSession?.phone,
   ])
 
+  const resetAccountStateToGuest = useCallback((previousUid?: string | null) => {
+    clearScopedUserStorage(previousUid)
+    clearLegacyLocalStorage()
+    lastSyncedProfileKeyRef.current = ""
+    clearAddressesRef.current = false
+    pendingExplicitSyncRef.current = false
+    didInitialVerifyRef.current = false
+    authSessionRef.current = null
+    profileRef.current = DEFAULT_PROFILE
+    savedAddressesRef.current = []
+    setSupabaseVerified(false)
+    setSupabaseSyncError(null)
+    setAuthSession(null)
+    setProfile(DEFAULT_PROFILE)
+    setCart([])
+    setCouponCode("")
+    setWishlist([])
+    setOrderIds([])
+    setOrders([])
+    setSavedAddresses([])
+    setWalletBalance(0)
+    setWalletTransactions([])
+    setGarmentSizes(DEFAULT_GARMENT_SIZES)
+    setRefundPreference(DEFAULT_REFUND_PREFERENCE)
+    setNotificationPrefs(DEFAULT_NOTIFICATION_PREFS)
+    setAppLanguageState("en")
+    setCheckoutItems(null)
+    setLatestPlacedOrder(null)
+  }, [])
+
   useEffect(() => {
     if (!hydrated || !authSession?.isAuthenticated) return
     void refreshWallet()
-  }, [hydrated, authSession?.isAuthenticated, refreshWallet])
+    void refreshOrders()
+  }, [hydrated, authSession?.isAuthenticated, refreshWallet, refreshOrders])
 
   useEffect(() => {
-    try {
-      const savedCart = localStorage.getItem("kb_cart")
-      const savedCoupon = localStorage.getItem("kb_coupon")
-      const savedWishlist = localStorage.getItem("kb_wishlist")
-      const savedProfileRaw = localStorage.getItem("kb_profile")
-      const savedAuthRaw = localStorage.getItem("kb_auth_session")
-      const savedOnboardingSeen = localStorage.getItem("kb_onboarding_seen")
-      const savedSizesRaw = localStorage.getItem("kb_garment_sizes")
-      const savedRefundRaw = localStorage.getItem("kb_refund_pref")
-      const savedLangRaw = localStorage.getItem("kb_app_language")
-      const savedNotifRaw = localStorage.getItem("kb_notification_prefs")
-      const savedAddressesRaw = localStorage.getItem("kb_addresses")
-      const savedOrderIdsRaw = localStorage.getItem("kb_order_ids")
-
-      if (savedCart) setCart(JSON.parse(savedCart))
-      if (savedCoupon) setCouponCode(savedCoupon)
-      if (savedWishlist) setWishlist(JSON.parse(savedWishlist))
-
-      let loadedProfile = DEFAULT_PROFILE
-      if (savedProfileRaw) {
-        loadedProfile = { ...DEFAULT_PROFILE, ...JSON.parse(savedProfileRaw) }
-        loadedProfile.name = normalizeGuestName(loadedProfile.name)
-        setProfile(loadedProfile)
-      }
-      let hasAuth = false
-      if (savedAuthRaw) {
-        const parsedAuth = JSON.parse(savedAuthRaw) as AuthSession | null
-        if (parsedAuth?.isAuthenticated) {
-          parsedAuth.name = normalizeGuestName(parsedAuth.name)
-          setAuthSession(parsedAuth)
-          hasAuth = true
-        }
-      }
-      setOnboardingSeen(savedOnboardingSeen === "true" || hasAuth)
-      if (savedSizesRaw) {
-        setGarmentSizes({ ...DEFAULT_GARMENT_SIZES, ...JSON.parse(savedSizesRaw) })
-      }
-      if (savedRefundRaw) {
-        setRefundPreference({
-          ...DEFAULT_REFUND_PREFERENCE,
-          ...JSON.parse(savedRefundRaw),
-        })
-      }
-      if (savedLangRaw === "en" || savedLangRaw === "or" || savedLangRaw === "sat") {
-        setAppLanguageState(savedLangRaw)
-      }
-      if (savedNotifRaw) {
-        setNotificationPrefs({
-          ...DEFAULT_NOTIFICATION_PREFS,
-          ...JSON.parse(savedNotifRaw),
-        })
-      }
-
-      if (savedAddressesRaw) {
-        const parsedAddrs = JSON.parse(savedAddressesRaw)
-        if (Array.isArray(parsedAddrs)) {
-          setSavedAddresses(parsedAddrs)
-        }
-      } else if (loadedProfile.structuredAddress?.countryId) {
-        const migrated: SavedAddress = {
-          id: `addr-${Date.now()}`,
-          label: "Home",
-          recipientName:
-            loadedProfile.name === "Guest User" ? "" : loadedProfile.name,
-          phone: loadedProfile.phone || "",
-          structuredAddress: loadedProfile.structuredAddress,
-          formattedAddress:
-            loadedProfile.address ||
-            formatStructuredAddress(loadedProfile.structuredAddress),
-          isDefault: true,
-          createdAt: new Date().toISOString(),
-        }
-        setSavedAddresses([migrated])
-      }
-
-      if (savedOrderIdsRaw) {
-        const parsedIds = JSON.parse(savedOrderIdsRaw)
-        if (Array.isArray(parsedIds)) {
-          setOrderIds(parsedIds)
-          fetchOrdersByIds(parsedIds)
-        }
-      }
-    } catch {
-      // ignore storage errors
-    } finally {
-      setHydrated(true)
-    }
-
+    // Wipe any legacy unscoped guest/previous-user localStorage data immediately
+    clearLegacyLocalStorage()
     refreshPaymentSettings()
     void refreshCustomerAuthSettings()
-  }, [fetchOrdersByIds, refreshPaymentSettings, refreshCustomerAuthSettings])
+    const timer = setTimeout(() => {
+      setHydrated(true)
+    }, 1500)
+    return () => clearTimeout(timer)
+  }, [refreshPaymentSettings, refreshCustomerAuthSettings])
+
+  useEffect(() => {
+    if (supabaseAuthChecked && firebaseAuthChecked) {
+      setHydrated(true)
+    }
+  }, [supabaseAuthChecked, firebaseAuthChecked])
 
   useEffect(() => {
     if (!hydrated) return
-    try {
-      localStorage.setItem("kb_cart", JSON.stringify(cart))
-    } catch {}
-  }, [cart, hydrated])
+    if (!authSession?.isAuthenticated || !authSession.uid) return
+    writeScopedUserStorage(authSession.uid, "cart", cart)
+  }, [cart, hydrated, authSession?.isAuthenticated, authSession?.uid])
 
   useEffect(() => {
     if (!hydrated) return
-    try {
-      localStorage.setItem("kb_coupon", couponCode)
-    } catch {}
-  }, [couponCode, hydrated])
-
-  useEffect(() => {
-    if (!hydrated) return
-    try {
-      localStorage.setItem("kb_wishlist", JSON.stringify(wishlist))
-    } catch {}
-  }, [wishlist, hydrated])
-
-  useEffect(() => {
-    if (!hydrated) return
-    try {
-      localStorage.setItem("kb_profile", JSON.stringify(profile))
-    } catch {}
-  }, [profile, hydrated])
-
-  useEffect(() => {
-    if (!hydrated) return
-    try {
-      if (authSession) {
-        localStorage.setItem("kb_auth_session", JSON.stringify(authSession))
-      } else {
-        localStorage.removeItem("kb_auth_session")
-      }
-    } catch {}
-  }, [authSession, hydrated])
-
-  useEffect(() => {
-    if (!hydrated) return
-    try {
-      localStorage.setItem("kb_garment_sizes", JSON.stringify(garmentSizes))
-    } catch {}
-  }, [garmentSizes, hydrated])
-
-  useEffect(() => {
-    if (!hydrated) return
-    try {
-      localStorage.setItem("kb_refund_pref", JSON.stringify(refundPreference))
-    } catch {}
-  }, [refundPreference, hydrated])
-
-  useEffect(() => {
-    if (!hydrated) return
-    try {
-      localStorage.setItem("kb_app_language", appLanguage)
-    } catch {}
-  }, [appLanguage, hydrated])
-
-  useEffect(() => {
-    if (!hydrated) return
-    try {
-      localStorage.setItem("kb_notification_prefs", JSON.stringify(notificationPrefs))
-    } catch {}
-  }, [notificationPrefs, hydrated])
+    if (!authSession?.isAuthenticated || !authSession.uid) return
+    writeScopedUserStorage(authSession.uid, "wishlist", wishlist)
+  }, [wishlist, hydrated, authSession?.isAuthenticated, authSession?.uid])
 
   const syncProfilePayload = useCallback(
     async (
       targetProfile: UserProfile,
       targetSession: AuthSession | null,
-      options?: { force?: boolean }
+      options?: {
+        force?: boolean
+        savedAddressesOverride?: SavedAddress[]
+        clearAddressesOverride?: boolean
+      }
     ): Promise<{ ok: boolean; error?: string }> => {
       if (!targetSession?.isAuthenticated) {
         return { ok: true }
       }
+
+      const effectiveSavedAddresses =
+        options?.savedAddressesOverride ?? savedAddresses
+      const allowClearAddresses =
+        options?.clearAddressesOverride ?? clearAddressesRef.current
 
       const cleanName = (targetProfile.name || targetSession.name || "").trim()
       const cleanPhone = (targetProfile.phone || targetSession.phone || "").trim()
@@ -573,7 +593,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         authProvider: cleanProvider,
         address: cleanAddress,
         structuredAddress: targetProfile.structuredAddress ?? null,
-        savedAddresses,
+        savedAddresses: effectiveSavedAddresses,
         garmentSizes,
         refundPreference,
         appLanguage,
@@ -585,7 +605,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
       lastSyncedProfileKeyRef.current = fingerprint
       setSupabaseSyncError(null)
-      const allowClearAddresses = clearAddressesRef.current
 
       const payload = {
         uid: cleanUid || undefined,
@@ -596,7 +615,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         authProvider: cleanProvider,
         address: cleanAddress,
         structuredAddress: targetProfile.structuredAddress,
-        savedAddresses,
+        savedAddresses: effectiveSavedAddresses,
         clearAddresses: allowClearAddresses,
         garmentSizes,
         refundPreference,
@@ -657,8 +676,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           auth_provider: cleanProvider,
           address: cleanAddress,
           structured_address: targetProfile.structuredAddress ?? null,
-          ...(savedAddresses.length > 0 || allowClearAddresses
-            ? { saved_addresses: savedAddresses }
+          ...(effectiveSavedAddresses.length > 0 || allowClearAddresses
+            ? { saved_addresses: effectiveSavedAddresses }
             : {}),
           garment_sizes: garmentSizes,
           refund_preference: refundPreference,
@@ -772,10 +791,97 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     profile.phone,
   ])
 
+  const applySupabaseCustomerRecord = useCallback(
+    (
+      remote: Awaited<ReturnType<typeof fetchSupabaseCustomerByIdentity>>,
+      fallbackAuth: {
+        uid: string
+        name: string
+        phone: string
+        email?: string
+        photoUrl?: string
+      }
+    ) => {
+      if (!remote) return
+      const remoteName = remote.name?.trim()
+      const validRemoteName =
+        remoteName &&
+        remoteName !== "Guest User" &&
+        remoteName !== "Kherwal Member"
+          ? remoteName
+          : undefined
+
+      const resolvedName = validRemoteName || fallbackAuth.name
+      const resolvedPhone = remote.phone || fallbackAuth.phone || ""
+      const resolvedEmail = remote.email || fallbackAuth.email || undefined
+      const resolvedPhoto = remote.photo_url || fallbackAuth.photoUrl || undefined
+      const nextAddresses = Array.isArray(remote.saved_addresses)
+        ? remote.saved_addresses
+        : []
+
+      setProfile((prev) => ({
+        ...prev,
+        uid: fallbackAuth.uid,
+        name: resolvedName || prev.name,
+        phone: resolvedPhone,
+        email: resolvedEmail,
+        photoUrl: resolvedPhoto,
+        address: remote.address || "",
+        structuredAddress: remote.structured_address || undefined,
+      }))
+      setAuthSession((curr) =>
+        curr?.isAuthenticated && curr.uid === fallbackAuth.uid
+          ? {
+              ...curr,
+              name: resolvedName || curr.name,
+              phone: resolvedPhone,
+              email: resolvedEmail,
+              photoUrl: resolvedPhoto,
+            }
+          : curr
+      )
+      savedAddressesRef.current = nextAddresses
+      setSavedAddresses(nextAddresses)
+      setGarmentSizes({
+        ...DEFAULT_GARMENT_SIZES,
+        ...(remote.garment_sizes || {}),
+      })
+      setRefundPreference({
+        ...DEFAULT_REFUND_PREFERENCE,
+        ...(remote.refund_preference || {}),
+      })
+      if (
+        remote.app_language === "en" ||
+        remote.app_language === "or" ||
+        remote.app_language === "sat"
+      ) {
+        setAppLanguageState(remote.app_language)
+      }
+      if (remote.notification_prefs) {
+        setNotificationPrefs({
+          ...DEFAULT_NOTIFICATION_PREFS,
+          ...remote.notification_prefs,
+        })
+      }
+    },
+    []
+  )
+
   useEffect(() => {
     const unsubscribe = subscribeSupabaseAuth((session, event) => {
       const sbUser = extractSupabaseUserProfile(session?.user)
-      if (!sbUser) return
+      if (!sbUser) {
+        setSupabaseAuthChecked(true)
+        if (event === "SIGNED_OUT") {
+          resetAccountStateToGuest(authSessionRef.current?.uid)
+        }
+        return
+      }
+
+      const previousUid = authSessionRef.current?.uid
+      if (previousUid && previousUid !== sbUser.uid) {
+        resetAccountStateToGuest(previousUid)
+      }
 
       let oauthPending = false
       try {
@@ -793,139 +899,61 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         photoUrl: sbUser.photoUrl,
         signedInAt: new Date().toISOString(),
       }
+      authSessionRef.current = nextSession
       setAuthSession(nextSession)
       setOnboardingSeen(true)
-      try {
-        localStorage.setItem("kb_onboarding_seen", "true")
-      } catch {}
 
-      setProfile((prev) => ({
-        ...prev,
+      setProfile({
+        ...DEFAULT_PROFILE,
         uid: sbUser.uid,
         authProvider: "google",
-        name: prev.name === "Guest User" ? sbUser.name : prev.name || sbUser.name,
-        phone: prev.phone || sbUser.phone,
-        email: sbUser.email || prev.email,
-        photoUrl: sbUser.photoUrl || prev.photoUrl,
-      }))
-
-      // Hydrate saved addresses, sizes, refund preference, language from Supabase
-      void fetchSupabaseCustomerByIdentity({
-        uid: sbUser.uid,
-        email: sbUser.email,
+        name: sbUser.name,
         phone: sbUser.phone,
-      }).then((remote) => {
+        email: sbUser.email,
+        photoUrl: sbUser.photoUrl,
+      })
+
+      setCart(readScopedUserStorage<CartItem[]>(sbUser.uid, "cart", []))
+      setWishlist(readScopedUserStorage<Product[]>(sbUser.uid, "wishlist", []))
+
+      // Hydrate profile, saved addresses, preferences & orders from Supabase
+      void Promise.all([
+        fetchSupabaseCustomerByIdentity({
+          uid: sbUser.uid,
+          email: sbUser.email,
+          phone: sbUser.phone,
+        }),
+        fetchMyOrdersFromServer(),
+      ]).then(([remote, ordersRes]) => {
+        if (ordersRes.ok) {
+          setOrders(ordersRes.orders as ServerOrderRecord[])
+        }
         if (remote) {
           markSupabaseSynced(true)
+          applySupabaseCustomerRecord(remote, sbUser)
         } else if (oauthPending || event === "SIGNED_IN") {
-          const currentProfile = profileRef.current
           const targetProfile: UserProfile = {
-            ...currentProfile,
+            ...DEFAULT_PROFILE,
             uid: sbUser.uid,
             authProvider: "google",
-            name:
-              currentProfile.name === "Guest User"
-                ? sbUser.name
-                : currentProfile.name || sbUser.name,
-            phone: currentProfile.phone || sbUser.phone,
-            email: sbUser.email || currentProfile.email,
-            photoUrl: sbUser.photoUrl || currentProfile.photoUrl,
+            name: sbUser.name,
+            phone: sbUser.phone,
+            email: sbUser.email,
+            photoUrl: sbUser.photoUrl,
           }
           void syncProfilePayloadRef.current(targetProfile, nextSession, {
             force: true,
+            savedAddressesOverride: [],
+            clearAddressesOverride: true,
           })
-          return
         } else if (Date.now() - lastVerifiedAtRef.current >= 4000) {
           setSupabaseVerified(false)
         }
-        if (!remote) return
-        const remoteName = remote.name?.trim()
-        const validRemoteName =
-          remoteName &&
-          remoteName !== "Guest User" &&
-          remoteName !== "Kherwal Member"
-            ? remoteName
-            : undefined
-        if (
-          validRemoteName ||
-          remote.phone ||
-          remote.email ||
-          remote.photo_url ||
-          remote.address ||
-          remote.structured_address
-        ) {
-          setProfile((prev) => ({
-            ...prev,
-            name:
-              validRemoteName &&
-              (prev.name === "Guest User" || prev.name === sbUser.name || !prev.name)
-                ? validRemoteName
-                : prev.name,
-            phone: prev.phone || remote.phone || "",
-            email: prev.email || remote.email || undefined,
-            photoUrl: prev.photoUrl || remote.photo_url || undefined,
-            address: prev.address || remote.address || "",
-            structuredAddress:
-              prev.structuredAddress || remote.structured_address || undefined,
-          }))
-          if (validRemoteName || remote.phone || remote.email) {
-            setAuthSession((curr) =>
-              curr?.isAuthenticated
-                ? {
-                    ...curr,
-                    name:
-                      validRemoteName &&
-                      (curr.name === "Guest User" ||
-                        curr.name === sbUser.name ||
-                        !curr.name)
-                        ? validRemoteName
-                        : curr.name,
-                    phone: curr.phone || remote.phone || "",
-                    email: curr.email || remote.email || undefined,
-                    photoUrl: curr.photoUrl || remote.photo_url || undefined,
-                  }
-                : curr
-            )
-          }
-        }
-        if (Array.isArray(remote.saved_addresses) && remote.saved_addresses.length > 0) {
-          setSavedAddresses((prev) =>
-            prev.length > 0 ? prev : remote.saved_addresses!
-          )
-        }
-        if (remote.garment_sizes && Object.keys(remote.garment_sizes).length > 0) {
-          setGarmentSizes((prev) => ({
-            ...DEFAULT_GARMENT_SIZES,
-            ...remote.garment_sizes,
-            ...Object.fromEntries(
-              Object.entries(prev).filter(([, v]) => Boolean(v))
-            ),
-          }))
-        }
-        if (remote.refund_preference && (remote.refund_preference.upiId || remote.refund_preference.accountNumber)) {
-          setRefundPreference((prev) =>
-            prev.upiId || prev.accountNumber
-              ? prev
-              : { ...DEFAULT_REFUND_PREFERENCE, ...remote.refund_preference }
-          )
-        }
-        if (
-          remote.app_language === "en" ||
-          remote.app_language === "or" ||
-          remote.app_language === "sat"
-        ) {
-          setAppLanguageState(remote.app_language)
-        }
-        if (remote.notification_prefs) {
-          setNotificationPrefs((prev) => ({
-            ...prev,
-            ...remote.notification_prefs,
-          }))
-        }
+        setSupabaseAuthChecked(true)
       })
     })
     return () => unsubscribe()
-  }, [])
+  }, [applySupabaseCustomerRecord, markSupabaseSynced, resetAccountStateToGuest])
 
   useEffect(() => {
     const unsubscribe = subscribeStorefrontRealtime({
@@ -966,7 +994,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     void initFirebaseAnalytics()
     const unsubscribe = subscribeFirebaseAuth((fbUser) => {
-      if (!fbUser) return
+      if (!fbUser) {
+        setFirebaseAuthChecked(true)
+        return
+      }
       const provider: "phone" | "google" = fbUser.email ? "google" : "phone"
       const nextName =
         fbUser.displayName?.trim() ||
@@ -975,7 +1006,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const nextEmail = fbUser.email || ""
       const nextPhoto = getFirebaseUserPhotoUrl(fbUser) || ""
 
-      setAuthSession({
+      const previousUid = authSessionRef.current?.uid
+      if (previousUid && previousUid !== fbUser.uid) {
+        resetAccountStateToGuest(previousUid)
+      }
+
+      const nextSession: AuthSession = {
         isAuthenticated: true,
         provider,
         uid: fbUser.uid,
@@ -984,100 +1020,71 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         email: nextEmail || undefined,
         photoUrl: nextPhoto || undefined,
         signedInAt: new Date().toISOString(),
-      })
+      }
+      authSessionRef.current = nextSession
+      setAuthSession(nextSession)
       setOnboardingSeen(true)
-      try {
-        localStorage.setItem("kb_onboarding_seen", "true")
-      } catch {}
-      setProfile((prev) => ({
-        ...prev,
+      setProfile({
+        ...DEFAULT_PROFILE,
         uid: fbUser.uid,
         authProvider: provider,
-        name: prev.name === "Guest User" ? nextName : prev.name || nextName,
-        phone: prev.phone || nextPhone,
-        email: nextEmail || prev.email,
-        photoUrl: nextPhoto || prev.photoUrl,
-      }))
-
-      // Hydrate saved addresses & preferences from Supabase when signing in via Firebase
-      void fetchSupabaseCustomerByIdentity({
-        uid: fbUser.uid,
-        email: nextEmail,
+        name: nextName,
         phone: nextPhone,
-      }).then((remote) => {
+        email: nextEmail || undefined,
+        photoUrl: nextPhoto || undefined,
+      })
+
+      setCart(readScopedUserStorage<CartItem[]>(fbUser.uid, "cart", []))
+      setWishlist(readScopedUserStorage<Product[]>(fbUser.uid, "wishlist", []))
+
+      // Hydrate saved addresses, preferences & orders from Supabase when signing in via Firebase
+      void Promise.all([
+        fetchSupabaseCustomerByIdentity({
+          uid: fbUser.uid,
+          email: nextEmail,
+          phone: nextPhone,
+        }),
+        fetchMyOrdersFromServer(),
+      ]).then(([remote, ordersRes]) => {
+        if (ordersRes.ok) {
+          setOrders(ordersRes.orders as ServerOrderRecord[])
+        }
         if (remote) {
           markSupabaseSynced(true)
+          applySupabaseCustomerRecord(remote, {
+            uid: fbUser.uid,
+            name: nextName,
+            phone: nextPhone,
+            email: nextEmail || undefined,
+            photoUrl: nextPhoto || undefined,
+          })
         } else if (Date.now() - lastVerifiedAtRef.current >= 4000) {
           setSupabaseVerified(false)
         }
-        if (!remote) return
-        const remoteName = remote.name?.trim()
-        const validRemoteName =
-          remoteName &&
-          remoteName !== "Guest User" &&
-          remoteName !== "Kherwal Member"
-            ? remoteName
-            : undefined
-        if (
-          validRemoteName ||
-          remote.phone ||
-          remote.email ||
-          remote.photo_url ||
-          remote.address ||
-          remote.structured_address
-        ) {
-          setProfile((prev) => ({
-            ...prev,
-            name:
-              validRemoteName &&
-              (prev.name === "Guest User" || prev.name === nextName || !prev.name)
-                ? validRemoteName
-                : prev.name,
-            phone: prev.phone || remote.phone || "",
-            email: prev.email || remote.email || undefined,
-            photoUrl: prev.photoUrl || remote.photo_url || undefined,
-            address: prev.address || remote.address || "",
-            structuredAddress:
-              prev.structuredAddress || remote.structured_address || undefined,
-          }))
-        }
-        if (Array.isArray(remote.saved_addresses) && remote.saved_addresses.length > 0) {
-          setSavedAddresses((prev) =>
-            prev.length > 0 ? prev : remote.saved_addresses!
-          )
-        }
+        setFirebaseAuthChecked(true)
       })
     })
     return () => unsubscribe()
-  }, [])
+  }, [applySupabaseCustomerRecord, markSupabaseSynced, resetAccountStateToGuest])
 
-  useEffect(() => {
-    if (!hydrated) return
-    try {
-      localStorage.setItem("kb_addresses", JSON.stringify(savedAddresses))
-    } catch {}
-  }, [savedAddresses, hydrated])
+  const buildProfileFromAddress = (
+    base: UserProfile,
+    addr: SavedAddress
+  ): UserProfile => ({
+    ...base,
+    name: addr.recipientName || base.name,
+    phone: addr.phone || base.phone,
+    address: addr.formattedAddress,
+    structuredAddress: { ...addr.structuredAddress },
+  })
 
-  useEffect(() => {
-    if (!hydrated) return
-    try {
-      localStorage.setItem("kb_order_ids", JSON.stringify(orderIds))
-    } catch {}
-  }, [orderIds, hydrated])
-
-  const syncProfileFromAddress = (addr: SavedAddress) => {
-    setProfile((prev) => ({
-      ...prev,
-      name: addr.recipientName || prev.name,
-      phone: addr.phone || prev.phone,
-      address: addr.formattedAddress,
-      structuredAddress: { ...addr.structuredAddress },
-    }))
-  }
-
-  const addSavedAddress = (input: SaveAddressInput): SavedAddress => {
+  const addSavedAddress = async (
+    input: SaveAddressInput,
+    options?: { skipSync?: boolean }
+  ): Promise<{ ok: boolean; address?: SavedAddress; error?: string }> => {
+    const currentAddresses = savedAddressesRef.current
     const formatted = formatStructuredAddress(input.structuredAddress)
-    const shouldBeDefault = input.isDefault || savedAddresses.length === 0
+    const shouldBeDefault = input.isDefault || currentAddresses.length === 0
     const newAddr: SavedAddress = {
       id: `addr-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
       label: String(input.label ?? "").trim() || "Home",
@@ -1089,24 +1096,48 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       createdAt: new Date().toISOString(),
     }
 
-    clearAddressesRef.current = false
-    pendingExplicitSyncRef.current = Boolean(authSession?.isAuthenticated)
-    setSavedAddresses((prev) => {
-      const base = shouldBeDefault
-        ? prev.map((a) => ({ ...a, isDefault: false }))
-        : prev
-      return [newAddr, ...base]
-    })
+    const baseList = shouldBeDefault
+      ? currentAddresses.map((a) => ({ ...a, isDefault: false }))
+      : currentAddresses
+    const nextAddresses = [newAddr, ...baseList]
+    const nextProfile = shouldBeDefault
+      ? buildProfileFromAddress(profileRef.current, newAddr)
+      : profileRef.current
 
-    if (shouldBeDefault) {
-      syncProfileFromAddress(newAddr)
+    if (authSessionRef.current?.isAuthenticated && !options?.skipSync) {
+      const syncRes = await syncProfilePayload(nextProfile, authSessionRef.current, {
+        force: true,
+        savedAddressesOverride: nextAddresses,
+        clearAddressesOverride: false,
+      })
+      if (!syncRes.ok) {
+        return {
+          ok: false,
+          error:
+            syncRes.error ||
+            "Could not save address to database. Please try again.",
+        }
+      }
     }
 
-    return newAddr
+    clearAddressesRef.current = false
+    pendingExplicitSyncRef.current = false
+    savedAddressesRef.current = nextAddresses
+    setSavedAddresses(nextAddresses)
+    if (shouldBeDefault) {
+      profileRef.current = nextProfile
+      setProfile(nextProfile)
+    }
+
+    return { ok: true, address: newAddr }
   }
 
-  const updateSavedAddress = (id: string, input: Partial<SaveAddressInput>) => {
-    let updatedAddresses = savedAddresses.map((address) => {
+  const updateSavedAddress = async (
+    id: string,
+    input: Partial<SaveAddressInput>
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const currentAddresses = savedAddressesRef.current
+    let updatedAddresses = currentAddresses.map((address) => {
       if (address.id !== id) {
         return input.isDefault ? { ...address, isDefault: false } : address
       }
@@ -1145,48 +1176,132 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }))
     }
 
-    clearAddressesRef.current = false
-    pendingExplicitSyncRef.current = Boolean(authSession?.isAuthenticated)
-    setSavedAddresses(updatedAddresses)
     const selectedAddress = updatedAddresses.find((address) => address.isDefault)
-    if (selectedAddress) syncProfileFromAddress(selectedAddress)
+    const nextProfile = selectedAddress
+      ? buildProfileFromAddress(profileRef.current, selectedAddress)
+      : profileRef.current
+
+    if (authSessionRef.current?.isAuthenticated) {
+      const syncRes = await syncProfilePayload(nextProfile, authSessionRef.current, {
+        force: true,
+        savedAddressesOverride: updatedAddresses,
+        clearAddressesOverride: false,
+      })
+      if (!syncRes.ok) {
+        return {
+          ok: false,
+          error:
+            syncRes.error ||
+            "Could not update address in database. Please try again.",
+        }
+      }
+    }
+
+    clearAddressesRef.current = false
+    pendingExplicitSyncRef.current = false
+    savedAddressesRef.current = updatedAddresses
+    setSavedAddresses(updatedAddresses)
+    if (selectedAddress) {
+      profileRef.current = nextProfile
+      setProfile(nextProfile)
+    }
+    return { ok: true }
   }
 
-  const deleteSavedAddress = (id: string) => {
-    const filtered = savedAddresses.filter((a) => a.id !== id)
+  const deleteSavedAddress = async (
+    id: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const currentAddresses = savedAddressesRef.current
+    const filtered = currentAddresses.filter((a) => a.id !== id)
+    let nextProfile = profileRef.current
+
     if (filtered.length > 0 && !filtered.some((a) => a.isDefault)) {
       filtered[0] = { ...filtered[0], isDefault: true }
-      syncProfileFromAddress(filtered[0])
-      clearAddressesRef.current = false
+      nextProfile = buildProfileFromAddress(profileRef.current, filtered[0])
     } else if (filtered.length === 0) {
-      clearAddressesRef.current = true
-      setProfile((prev) => ({
-        ...prev,
+      nextProfile = {
+        ...profileRef.current,
         address: "",
         structuredAddress: undefined,
-      }))
+      }
     } else {
-      clearAddressesRef.current = false
       const activeDefault = filtered.find((a) => a.isDefault)
-      if (activeDefault) syncProfileFromAddress(activeDefault)
+      if (activeDefault) {
+        nextProfile = buildProfileFromAddress(profileRef.current, activeDefault)
+      }
     }
-    pendingExplicitSyncRef.current = Boolean(authSession?.isAuthenticated)
+
+    if (authSessionRef.current?.isAuthenticated) {
+      const syncRes = await syncProfilePayload(nextProfile, authSessionRef.current, {
+        force: true,
+        savedAddressesOverride: filtered,
+        clearAddressesOverride: filtered.length === 0,
+      })
+      if (!syncRes.ok) {
+        showFeedbackToast(
+          "error",
+          syncRes.error || "Could not delete address from database."
+        )
+        return {
+          ok: false,
+          error: syncRes.error || "Could not delete address from database.",
+        }
+      }
+    }
+
+    clearAddressesRef.current = filtered.length === 0
+    pendingExplicitSyncRef.current = false
+    savedAddressesRef.current = filtered
+    profileRef.current = nextProfile
     setSavedAddresses(filtered)
+    setProfile(nextProfile)
+    return { ok: true }
   }
 
-  const setDefaultAddress = (id: string) => {
-    clearAddressesRef.current = false
-    pendingExplicitSyncRef.current = Boolean(authSession?.isAuthenticated)
-    const updatedAddresses = savedAddresses.map((address) => ({
+  const setDefaultAddress = async (
+    id: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const updatedAddresses = savedAddressesRef.current.map((address) => ({
       ...address,
       isDefault: address.id === id,
     }))
-    setSavedAddresses(updatedAddresses)
     const selectedAddress = updatedAddresses.find((address) => address.isDefault)
-    if (selectedAddress) syncProfileFromAddress(selectedAddress)
+    const nextProfile = selectedAddress
+      ? buildProfileFromAddress(profileRef.current, selectedAddress)
+      : profileRef.current
+
+    if (authSessionRef.current?.isAuthenticated) {
+      const syncRes = await syncProfilePayload(nextProfile, authSessionRef.current, {
+        force: true,
+        savedAddressesOverride: updatedAddresses,
+        clearAddressesOverride: false,
+      })
+      if (!syncRes.ok) {
+        showFeedbackToast(
+          "error",
+          syncRes.error || "Could not update default address in database."
+        )
+        return {
+          ok: false,
+          error:
+            syncRes.error || "Could not update default address in database.",
+        }
+      }
+    }
+
+    clearAddressesRef.current = false
+    pendingExplicitSyncRef.current = false
+    savedAddressesRef.current = updatedAddresses
+    setSavedAddresses(updatedAddresses)
+    if (selectedAddress) {
+      profileRef.current = nextProfile
+      setProfile(nextProfile)
+    }
+    return { ok: true }
   }
 
   const addToCart = (product: Product, qty = 1) => {
+    if (!authSessionRef.current?.isAuthenticated) return
     setCart((prev) => {
       const existing = prev.find((i) => i.slug === product.slug)
       if (existing) {
@@ -1210,10 +1325,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }
 
   const removeFromCart = (slug: string) => {
+    if (!authSessionRef.current?.isAuthenticated) return
     setCart((prev) => prev.filter((i) => i.slug !== slug))
   }
 
   const updateQty = (slug: string, qty: number) => {
+    if (!authSessionRef.current?.isAuthenticated) return
     if (qty <= 0) {
       removeFromCart(slug)
       return
@@ -1226,6 +1343,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const clearCart = () => setCart([])
 
   const toggleWishlist = (product: Product) => {
+    if (!authSessionRef.current?.isAuthenticated) return
     setWishlist((prev) => {
       const exists = prev.some((p) => p.slug === product.slug)
       if (exists) return prev.filter((p) => p.slug !== product.slug)
@@ -1234,24 +1352,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }
 
   const isWishlisted = (slug: string) =>
+    Boolean(authSession?.isAuthenticated) &&
     wishlist.some((p) => p.slug === slug)
 
   const updateProfile = async (
     next: Partial<UserProfile>
   ): Promise<{ ok: boolean; error?: string }> => {
+    if (!authSessionRef.current?.isAuthenticated) {
+      return { ok: false, error: "Authentication required." }
+    }
     const updated = { ...profile, ...next }
     setProfile(updated)
-    if (authSession?.isAuthenticated) {
-      const nextSession: AuthSession = {
-        ...authSession,
-        name: updated.name,
-        phone: updated.phone,
-        email: updated.email,
-      }
-      setAuthSession(nextSession)
-      return syncProfilePayload(updated, nextSession, { force: true })
+    const nextSession: AuthSession = {
+      ...authSessionRef.current,
+      name: updated.name,
+      phone: updated.phone,
+      email: updated.email,
     }
-    return { ok: true }
+    setAuthSession(nextSession)
+    return syncProfilePayload(updated, nextSession, { force: true })
   }
 
   const syncProfileNow = useCallback(async () => {
@@ -1293,6 +1412,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       email: cleanEmail || profileRef.current.email,
       photoUrl: cleanPhoto || profileRef.current.photoUrl,
     }
+    const previousUid = authSessionRef.current?.uid
+    if (previousUid && input.uid && previousUid !== input.uid) {
+      resetAccountStateToGuest(previousUid)
+    }
     authSessionRef.current = nextSession
     profileRef.current = nextProfile
     if (!input.skipAutoSync) {
@@ -1300,17 +1423,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
     setAuthSession(nextSession)
     setOnboardingSeen(true)
-    try {
-      localStorage.setItem("kb_onboarding_seen", "true")
-    } catch {}
     setProfile(nextProfile)
   }
 
   const markOnboardingSeen = useCallback(() => {
     setOnboardingSeen(true)
-    try {
-      localStorage.setItem("kb_onboarding_seen", "true")
-    } catch {}
   }, [])
 
   const requireProfileForAction = useCallback(
@@ -1344,49 +1461,47 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, [pendingAction])
 
-  const signOutAccount = async () => {
+  const signOutAccount = async (): Promise<{ ok: boolean; error?: string }> => {
+    const previousUid = authSessionRef.current?.uid
+    if (authSessionRef.current?.isAuthenticated) {
+      const hasToken = Boolean(
+        (await getSupabaseAccessToken()) || (await getFirebaseIdToken())
+      )
+      if (hasToken) {
+        const dbRes = await clearCustomerAddressesInDb()
+        if (!dbRes.ok) {
+          return {
+            ok: false,
+            error:
+              dbRes.error ||
+              "Could not remove saved addresses from database during logout.",
+          }
+        }
+      }
+    }
     await Promise.all([signOutFirebaseAuth(), signOutSupabaseAuth()])
-    lastSyncedProfileKeyRef.current = ""
-    clearAddressesRef.current = false
-    setSupabaseVerified(false)
-    setAuthSession(null)
-    setWalletBalance(0)
-    setWalletTransactions([])
-    setProfile({
-      ...DEFAULT_PROFILE,
-      address: profile.address,
-      structuredAddress: profile.structuredAddress,
-    })
+    resetAccountStateToGuest(previousUid)
+    return { ok: true }
+  }
+
+  const deleteAccount = async (): Promise<{ ok: boolean; error?: string }> => {
+    const previousUid = authSessionRef.current?.uid
+    const dbRes = await deleteCustomerAccountInDb()
+    if (!dbRes.ok) {
+      return {
+        ok: false,
+        error:
+          dbRes.error ||
+          "Could not permanently delete your account from database.",
+      }
+    }
+    await Promise.all([signOutFirebaseAuth(), signOutSupabaseAuth()])
+    resetAccountStateToGuest(previousUid)
+    return { ok: true }
   }
 
   const clearGuestData = () => {
-    lastSyncedProfileKeyRef.current = ""
-    clearAddressesRef.current = false
-    setSupabaseVerified(false)
-    setAuthSession(null)
-    setWalletBalance(0)
-    setWalletTransactions([])
-    setProfile(DEFAULT_PROFILE)
-    setCart([])
-    setCouponCode("")
-    setWishlist([])
-    setSavedAddresses([])
-    setGarmentSizes(DEFAULT_GARMENT_SIZES)
-    setRefundPreference(DEFAULT_REFUND_PREFERENCE)
-    setNotificationPrefs(DEFAULT_NOTIFICATION_PREFS)
-    setAppLanguageState("en")
-    try {
-      localStorage.removeItem("kb_auth_session")
-      localStorage.removeItem("kb_profile")
-      localStorage.removeItem("kb_cart")
-      localStorage.removeItem("kb_coupon")
-      localStorage.removeItem("kb_wishlist")
-      localStorage.removeItem("kb_addresses")
-      localStorage.removeItem("kb_garment_sizes")
-      localStorage.removeItem("kb_refund_pref")
-      localStorage.removeItem("kb_notification_prefs")
-      localStorage.removeItem("kb_app_language")
-    } catch {}
+    resetAccountStateToGuest(authSessionRef.current?.uid)
   }
 
   const updateGarmentSizes = (next: Partial<GarmentSizes>) => {
@@ -1410,6 +1525,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }
 
   const recordCustomerOrder = (order: ServerOrderRecord) => {
+    if (!authSessionRef.current?.isAuthenticated) return
     setOrderIds((prev) =>
       prev.includes(order.orderId) ? prev : [order.orderId, ...prev]
     )
@@ -1439,8 +1555,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }
 
-  const cartCount = cart.reduce((sum, item) => sum + item.qty, 0)
-  const cartTotal = cart.reduce(
+  const isAuthenticated = Boolean(authSession?.isAuthenticated)
+  const visibleCart = isAuthenticated ? cart : []
+  const visibleWishlist = isAuthenticated ? wishlist : []
+  const visibleSavedAddresses = isAuthenticated ? savedAddresses : []
+  const visibleOrders = isAuthenticated ? orders : []
+  const cartCount = visibleCart.reduce((sum, item) => sum + item.qty, 0)
+  const cartTotal = visibleCart.reduce(
     (sum, item) => sum + (item.sellingPrice ?? item.price) * item.qty,
     0
   )
@@ -1448,23 +1569,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   return (
     <AppContext.Provider
       value={{
-        cart,
+        cart: visibleCart,
         cartCount,
         cartTotal,
         addToCart,
         removeFromCart,
         updateQty,
         clearCart,
-        couponCode,
+        couponCode: isAuthenticated ? couponCode : "",
         setCouponCode,
-        wishlist,
+        wishlist: visibleWishlist,
         toggleWishlist,
         isWishlisted,
-        profile,
+        profile: isAuthenticated ? profile : DEFAULT_PROFILE,
         updateProfile,
         syncProfileNow,
         authSession,
-        isAuthenticated: Boolean(authSession?.isAuthenticated),
+        isAuthenticated,
         supabaseVerified,
         supabaseSyncError,
         markSupabaseSynced,
@@ -1478,6 +1599,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         completeProfileGate,
         signInAccount,
         signOutAccount,
+        deleteAccount,
         clearGuestData,
         garmentSizes,
         updateGarmentSizes,
@@ -1487,11 +1609,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setAppLanguage,
         notificationPrefs,
         updateNotificationPrefs,
-        savedAddresses,
+        savedAddresses: visibleSavedAddresses,
         addSavedAddress,
         updateSavedAddress,
         deleteSavedAddress,
         setDefaultAddress,
+        feedbackToast,
+        showFeedbackToast,
+        dismissFeedbackToast,
         paymentSettings,
         refreshPaymentSettings,
         customerAuthSettings,
@@ -1499,11 +1624,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         refreshCustomerAuthSettings,
         authDialogOpen,
         setAuthDialogOpen,
-        orders,
+        orders: visibleOrders,
         recordCustomerOrder,
         refreshOrders,
-        walletBalance,
-        walletTransactions,
+        walletBalance: isAuthenticated ? walletBalance : 0,
+        walletTransactions: isAuthenticated ? walletTransactions : [],
         refreshWallet,
         cartOpen,
         setCartOpen,

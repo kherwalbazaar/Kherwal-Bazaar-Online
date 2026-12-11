@@ -2,8 +2,6 @@
 
 import Link from "next/link"
 import {
-  Search,
-  ScanBarcode,
   Shirt,
   Sparkles,
   Smile,
@@ -12,11 +10,8 @@ import {
 } from "lucide-react"
 import type { Product } from "@/lib/getProducts"
 import { DEFAULT_CATEGORIES } from "@/lib/constants"
-import { formatStructuredAddress } from "@/lib/address"
-import type { SavedAddressOption } from "@/app/api/location/nearby/route"
 import ProductCard from "./ProductCard"
-import HeaderLocationPicker from "./HeaderLocationPicker"
-import { useApp } from "./AppProvider"
+import StorefrontHeader from "./StorefrontHeader"
 
 type CategoryItem = {
   category: string
@@ -32,8 +27,6 @@ export default function HomeClient({
   newArrivals: Product[]
   categories: CategoryItem[]
 }) {
-  const { profile, updateProfile, savedAddresses, setDefaultAddress } = useApp()
-
   const mergedCategories = DEFAULT_CATEGORIES.map((def) => {
     const match = categories.find(
       (c) =>
@@ -52,79 +45,14 @@ export default function HomeClient({
     { label: "Kids", href: "/category/kids", categoryId: "kids", icon: Smile },
     { label: "More", href: "/category", icon: LayoutGrid },
   ]
-  const selectedAddress =
-    savedAddresses.find((address) => address.isDefault) ?? savedAddresses[0]
-  const activeStructured = selectedAddress?.structuredAddress ?? profile.structuredAddress
-  const initialLocation: SavedAddressOption | undefined = activeStructured?.village
-    ? {
-        label: `${activeStructured.village}, ${
-          activeStructured.blockName || activeStructured.districtName || "Khunta"
-        }`,
-        village: activeStructured.village,
-        block: activeStructured.blockName || "Khunta",
-        blockId: activeStructured.blockId || "IN-B-3499",
-        district: activeStructured.districtName || "Mayurbhanj",
-        districtId: activeStructured.districtId || "IN-D-365",
-        state: activeStructured.stateName || "Odisha",
-        stateId: activeStructured.stateId || "IN-21",
-        country: activeStructured.countryName || "India",
-        countryId: activeStructured.countryId || "IN",
-        pincode: activeStructured.pinCode || "757104",
-        lat: 21.74,
-        lng: 86.57,
-      }
-    : undefined
-
-  const handleSelectLocation = (loc: SavedAddressOption) => {
-    const nextStructured = {
-      countryId: loc.countryId,
-      countryName: loc.country,
-      stateId: loc.stateId,
-      stateName: loc.state,
-      districtId: loc.districtId,
-      districtName: loc.district,
-      blockId: loc.blockId,
-      blockName: loc.block,
-      blockLgdCode: null,
-      village: loc.village,
-      fullAddress: "",
-      pinCode: loc.pincode,
-    }
-    updateProfile({
-      structuredAddress: nextStructured,
-      address: formatStructuredAddress(nextStructured),
-    })
-  }
-
   return (
     <div className="max-w-md mx-auto min-h-screen brand-header-bg shadow-xl flex flex-col">
-      {/* Top Search & Delivery Location */}
-      <div className="px-4 pt-4 pb-4 flex items-center gap-2.5">
-        <Link
-          href="/search"
-          className="flex-1 bg-white rounded-full h-10 px-3.5 flex items-center gap-2 text-[#6B7280] shadow-sm hover:shadow transition"
-          aria-label="Search products"
-        >
-          <Search className="w-4 h-4 text-[#173B65] shrink-0" />
-          <span className="text-xs text-[#6B7280] truncate">
-            Search in Kherwal Bazaar
-          </span>
-          <ScanBarcode className="w-4 h-4 text-[#6B7280] ml-auto shrink-0" />
-        </Link>
-        <HeaderLocationPicker
-          variant="header"
-          initialLocation={initialLocation}
-          onSelectLocation={handleSelectLocation}
-          savedAddresses={savedAddresses}
-          onSelectSavedAddress={setDefaultAddress}
-          manageHref="/profile"
-        />
-      </div>
+      <StorefrontHeader />
 
       {/* White Rounded Content Sheet */}
-      <div className="flex-1 bg-[#F3F6F9] rounded-t-[28px] px-4 pt-5 pb-28 shadow-[0_-4px_24px_rgba(23,59,101,0.08)]">
-        {/* 4 Quick Category Squares */}
-        <div className="grid grid-cols-4 gap-3 mb-5">
+      <div className="flex-1 border-t border-[#DCE3EC] bg-[#F3F6F9] px-4 pt-2 pb-6 shadow-[0_-4px_24px_rgba(23,59,101,0.08)]">
+        {/* 4 Quick Category Cards */}
+        <div className="grid grid-cols-4 gap-2.5 mb-5">
           {quickShortcuts.map((item) => {
             const category = item.categoryId
               ? mergedCategories.find((cat) => cat.id === item.categoryId)
@@ -134,22 +62,26 @@ export default function HomeClient({
               <Link
                 key={item.label}
                 href={item.href}
-                className="flex flex-col items-center group"
+                className="group flex min-w-0 flex-col select-none drop-shadow-[0_2px_6px_rgba(23,59,101,0.10)] transition duration-200 hover:-translate-y-0.5"
               >
-                <div className="w-14 h-14 rounded-2xl overflow-hidden bg-[#F3F6F9] border border-[#E5E7EB] group-hover:border-[#173B65] shadow-xs flex items-center justify-center text-[#173B65] group-hover:text-white transition-all group-active:scale-95">
+                <div className="relative z-10 aspect-square w-full overflow-hidden rounded-xl border border-[#E5E7EB] bg-white shadow-[0_2px_8px_rgba(23,59,101,0.10)]">
                   {category?.image ? (
                     <img
                       src={category.image}
                       alt=""
-                      className="w-full h-full object-cover"
+                      className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
                     />
                   ) : (
-                    <Icon className="w-6 h-6 stroke-[1.8]" />
+                    <div className="flex h-full w-full items-center justify-center bg-[#F3F6F9] text-[#173B65]">
+                      <Icon className="h-5 w-5 stroke-[1.8]" />
+                    </div>
                   )}
                 </div>
-                <span className="text-[11px] font-semibold text-[#252B35] mt-1.5 text-center">
-                  {item.label}
-                </span>
+                <div className="relative z-0 -mt-2 rounded-b-xl border border-t-0 border-[#E5B1C4] bg-[#F4C6D8] px-1 pt-3 pb-1 shadow-sm">
+                  <span className="block truncate text-center text-[10px] font-semibold leading-tight text-[#71334E]">
+                    {item.label}
+                  </span>
+                </div>
               </Link>
             )
           })}
@@ -229,23 +161,25 @@ export default function HomeClient({
               <Link
                 key={cat.id}
                 href={`/category/${cat.id}`}
-                className="bg-white rounded-xl p-1.5 border border-[#E5E7EB] shadow-xs hover:shadow-md hover:border-[#173B65]/30 transition flex flex-col"
+                className="group flex flex-col select-none rounded-2xl drop-shadow-[0_2px_6px_rgba(23,59,101,0.10)] transition duration-200 hover:-translate-y-0.5 hover:drop-shadow-[0_5px_10px_rgba(23,59,101,0.14)]"
               >
-                <div className="aspect-square rounded-lg overflow-hidden bg-[#F3F6F9]">
+                <div className="relative z-10 aspect-square overflow-hidden rounded-2xl border border-[#E5E7EB] bg-white shadow-[0_2px_8px_rgba(23,59,101,0.10)]">
                   {cat.image ? (
                     <img
                       src={cat.image}
                       alt={cat.name}
-                      className="w-full h-full object-cover"
+                      className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
                     />
                   ) : (
-                    <div className="w-full h-full flex items-center justify-center text-[#173B65] font-bold">
+                    <div className="flex h-full w-full items-center justify-center bg-[#F3F6F9] font-bold text-[#173B65]">
                       {cat.name.charAt(0)}
                     </div>
                   )}
                 </div>
-                <div className="bg-[#173B65] text-white text-[11px] font-semibold py-1.5 px-1 rounded-lg text-center mt-1.5 truncate">
-                  {cat.name}
+                <div className="relative z-0 -mt-2.5 rounded-b-2xl border border-t-0 border-[#E5B1C4] bg-[#F4C6D8] px-1.5 pt-3.5 pb-1.5 shadow-sm">
+                  <h3 className="line-clamp-1 text-center text-[11px] font-semibold leading-tight text-[#71334E]">
+                    {cat.name}
+                  </h3>
                 </div>
               </Link>
             ))}

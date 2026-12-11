@@ -2,8 +2,8 @@
 
 import Link from "next/link"
 import { useSearchParams } from "next/navigation"
-import { Suspense, useEffect, useMemo, useRef, useState } from "react"
-import { ArrowLeft, Search, ScanBarcode, ChevronRight, X } from "lucide-react"
+import { Suspense, useEffect, useMemo, useState } from "react"
+import { ArrowLeft, Search, ChevronRight, X } from "lucide-react"
 import { getProducts, type Product } from "@/lib/getProducts"
 
 export const dynamic = "force-dynamic"
@@ -15,14 +15,9 @@ function SearchContent() {
   const [products, setProducts] = useState<Product[]>([])
   const [loading, setLoading] = useState(true)
 
-  const [showScanner, setShowScanner] = useState(false)
-  const [scanning, setScanning] = useState(false)
-  const [scanError, setScanError] = useState<string | null>(null)
   const [showSecret, setShowSecret] = useState(false)
   const [secretEmail, setSecretEmail] = useState("")
   const [secretError, setSecretError] = useState<string | null>(null)
-  const videoRef = useRef<HTMLVideoElement | null>(null)
-  const streamRef = useRef<MediaStream | null>(null)
 
   useEffect(() => {
     async function loadData(forceRefresh = false) {
@@ -64,9 +59,6 @@ function SearchContent() {
   }, [q, products])
 
   useEffect(() => {
-    if (sp.get("scan") === "1") {
-      setShowScanner(true)
-    }
     const init = (sp.get("q") || "").toLowerCase().replace(/\s+/g, "")
     const ADMIN_EMAIL = (
       process.env.NEXT_PUBLIC_ADMIN_EMAIL || "balakramtudu1993@gmail.com"
@@ -79,77 +71,6 @@ function SearchContent() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
-
-  useEffect(() => {
-    async function startCamera() {
-      setScanError(null)
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: "environment" },
-        })
-        streamRef.current = stream
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream
-          await videoRef.current.play()
-        }
-      } catch (err: any) {
-        setScanError(err?.message || "Unable to access camera")
-      }
-    }
-    function stopCamera() {
-      if (streamRef.current) {
-        streamRef.current.getTracks().forEach((t) => t.stop())
-        streamRef.current = null
-      }
-      if (videoRef.current) {
-        try {
-          videoRef.current.pause()
-        } catch {}
-        // @ts-ignore
-        videoRef.current.srcObject = null
-      }
-    }
-    if (showScanner) startCamera()
-    return () => {
-      stopCamera()
-    }
-  }, [showScanner])
-
-  async function captureAndOcr() {
-    if (!videoRef.current) return
-    setScanning(true)
-    setScanError(null)
-    try {
-      const video = videoRef.current
-      const w = video.videoWidth || 640
-      const h = video.videoHeight || 480
-      const canvas = document.createElement("canvas")
-      canvas.width = w
-      canvas.height = h
-      const ctx = canvas.getContext("2d")!
-      ctx.drawImage(video, 0, 0, w, h)
-      const dataUrl = canvas.toDataURL("image/png")
-
-      const { createWorker } = await import("tesseract.js")
-      const worker = await createWorker()
-      await worker.loadLanguage("eng")
-      await worker.initialize("eng")
-      const { data } = await worker.recognize(dataUrl)
-      await worker.terminate()
-
-      const text = (data?.text || "").trim()
-      if (text) {
-        setQ(text)
-        setShowScanner(false)
-      } else {
-        setScanError("No text detected. Try again.")
-      }
-    } catch (err: any) {
-      setScanError(err?.message || "Scan failed")
-    } finally {
-      setScanning(false)
-    }
-  }
 
   function handleSecretAccess(e: React.FormEvent) {
     e.preventDefault()
@@ -210,15 +131,6 @@ function SearchContent() {
             />
           </div>
 
-          <button
-            type="button"
-            onClick={() => setShowScanner(true)}
-            title="Scan code"
-            aria-label="Open scanner"
-            className="shrink-0 w-9 h-9 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center transition"
-          >
-            <ScanBarcode className="w-4 h-4" />
-          </button>
         </div>
 
         <div className="mt-2 px-1 text-[11px] text-white/85 font-medium">
@@ -292,54 +204,6 @@ function SearchContent() {
           </div>
         )}
       </div>
-
-      {/* Scanner Modal */}
-      {showScanner && (
-        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
-          <div className="w-full max-w-sm bg-white rounded-3xl overflow-hidden shadow-xl">
-            <div className="p-4 flex items-center justify-between border-b border-[#E5E7EB]">
-              <div className="font-bold text-sm text-[#252B35]">
-                Scan product text
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowScanner(false)}
-                className="text-[#6B7280] hover:text-[#252B35]"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="p-4 space-y-3">
-              {scanError && (
-                <div className="text-xs text-red-600">{scanError}</div>
-              )}
-              <div className="rounded-2xl overflow-hidden bg-black">
-                <video ref={videoRef} className="w-full h-auto" playsInline muted />
-              </div>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={captureAndOcr}
-                  disabled={scanning}
-                  className="flex-1 bg-[#173B65] hover:bg-[#122E50] text-white font-semibold text-xs rounded-xl px-3 py-2.5 disabled:bg-[#F3F6F9] disabled:text-[#6B7280]"
-                >
-                  {scanning ? "Scanning..." : "Capture & Detect"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowScanner(false)}
-                  className="flex-1 border border-[#E5E7EB] rounded-xl px-3 py-2.5 text-xs font-semibold text-[#6B7280]"
-                >
-                  Close
-                </button>
-              </div>
-              <div className="text-[11px] text-[#6B7280]">
-                Tip: Hold steady and ensure the product name is well lit.
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* Secret Admin Modal */}
       {showSecret && (

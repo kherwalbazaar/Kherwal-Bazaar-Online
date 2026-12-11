@@ -13,7 +13,10 @@ import {
 } from "lucide-react"
 import { useApp } from "./AppProvider"
 import { supabase, signInWithSupabaseGoogle } from "@/lib/supabaseClient"
-import { persistCustomerProfile } from "@/lib/supabaseService"
+import {
+  MOBILE_OTP_LOGIN_ACTIVE,
+  persistCustomerProfile,
+} from "@/lib/supabaseService"
 import type { StructuredAddress } from "@/lib/address"
 
 const STEP_LABELS = ["Account", "Address", "Review"] as const
@@ -61,7 +64,8 @@ export default function StepProfileModal() {
     authSettingsLoaded,
   } = useApp()
 
-  const phoneEnabled = customerAuthSettings.phoneOtpEnabled
+  const phoneEnabled =
+    MOBILE_OTP_LOGIN_ACTIVE && customerAuthSettings.phoneOtpEnabled
   const googleEnabled = customerAuthSettings.googleSignInEnabled
   const bothDisabled = authSettingsLoaded && !phoneEnabled && !googleEnabled
 
@@ -293,13 +297,17 @@ export default function StepProfileModal() {
         skipAutoSync: true,
       })
 
-      const createdAddress = addSavedAddress({
-        label: resolvedAddressLabel,
-        recipientName: cleanName,
-        phone: cleanPhone,
-        structuredAddress,
-        isDefault: true,
-      })
+      const createdRes = await addSavedAddress(
+        {
+          label: resolvedAddressLabel,
+          recipientName: cleanName,
+          phone: cleanPhone,
+          structuredAddress,
+          isDefault: true,
+        },
+        { skipSync: true }
+      )
+      const createdAddress = createdRes.address!
 
       const nextSavedAddresses = [
         createdAddress,
@@ -445,9 +453,23 @@ export default function StepProfileModal() {
               )}
 
               {!phoneEnabled && googleEnabled && !authUid ? (
-                <p className="rounded-xl bg-[#F3F6F9] border border-[#E5E7EB] px-3 py-2.5 text-[11px] text-[#6B7280] text-center leading-relaxed">
-                  Only Google Sign-In is currently enabled. Tap &ldquo;Continue with Google&rdquo; above to create or access your profile.
-                </p>
+                <div className="space-y-2.5">
+                  <button
+                    type="button"
+                    disabled
+                    aria-disabled="true"
+                    className="w-full h-10 rounded-xl border border-dashed border-[#D1D5DB] bg-[#F3F6F9] text-[#6B7280] font-semibold text-xs flex items-center justify-between px-3 cursor-not-allowed opacity-75"
+                  >
+                    <span>Mobile Number (OTP)</span>
+                    <span className="inline-flex items-center gap-1 rounded-full bg-white border border-[#E5E7EB] px-2 py-0.5 text-[10px] font-bold text-[#6B7280]">
+                      <Lock className="w-2.5 h-2.5" />
+                      Unavailable
+                    </span>
+                  </button>
+                  <p className="rounded-xl bg-[#F3F6F9] border border-[#E5E7EB] px-3 py-2 text-[11px] text-[#6B7280] text-center leading-relaxed">
+                    Mobile OTP login is currently disabled. Tap &ldquo;Continue with Google&rdquo; above to create or access your profile.
+                  </p>
+                </div>
               ) : (
                 <>
                   <div>

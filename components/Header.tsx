@@ -1,22 +1,25 @@
 "use client"
 
 import Link from "next/link"
-import { MapPin, Search, ScanBarcode } from "lucide-react"
+import { MapPin, Search } from "lucide-react"
 import { useApp } from "./AppProvider"
 
 export default function Header({ title = "KHERWAL BAZAAR" }: { title?: string }) {
-  const { profile, savedAddresses } = useApp()
-  const defaultAddress =
-    savedAddresses.find((address) => address.isDefault) ?? savedAddresses[0]
-  const structuredAddress =
-    defaultAddress?.structuredAddress ?? profile.structuredAddress
+  const { profile, savedAddresses, isAuthenticated } = useApp()
+  const defaultAddress = isAuthenticated
+    ? (savedAddresses.find((address) => address.isDefault) ?? savedAddresses[0])
+    : undefined
+  const structuredAddress = isAuthenticated
+    ? (defaultAddress?.structuredAddress ?? profile.structuredAddress)
+    : undefined
 
-  const locationName =
-    structuredAddress?.village?.trim() ||
-    structuredAddress?.blockName?.trim() ||
-    structuredAddress?.districtName?.trim() ||
-    profile.address?.trim().split(",")[0] ||
-    "Select location"
+  const locationName = isAuthenticated
+    ? structuredAddress?.village?.trim() ||
+      structuredAddress?.blockName?.trim() ||
+      structuredAddress?.districtName?.trim() ||
+      profile.address?.trim().split(",")[0] ||
+      "Select location"
+    : "Select location"
 
   return (
     <header className="brand-header-bg text-white sticky top-0 z-40">
@@ -30,7 +33,6 @@ export default function Header({ title = "KHERWAL BAZAAR" }: { title?: string })
           <span className="text-xs text-[#6B7280] truncate">
             Search in {title.toLowerCase()}...
           </span>
-          <ScanBarcode className="w-4 h-4 text-[#6B7280] ml-auto shrink-0" />
         </Link>
         <Link
           href="/profile"

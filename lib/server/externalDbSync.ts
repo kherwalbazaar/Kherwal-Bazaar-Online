@@ -277,6 +277,8 @@ export async function syncCustomerProfileToExternalDbs(
             email: record.email || null,
             photo_url: record.photoUrl || null,
             address: record.address || "",
+            structured_address: record.structuredAddress || null,
+            saved_addresses: record.savedAddresses || [],
             updated_at: record.updatedAt,
           })
           const patchHeaders = {
@@ -697,6 +699,132 @@ export async function deleteSupabaseCustomer(identity: {
   }
 }
 
+export async function clearSupabaseCustomerAddresses(identity: {
+  key?: string
+  phone?: string
+  email?: string
+  uid?: string
+}): Promise<{ ok: boolean; updatedCount: number; error?: string }> {
+  const sb = getSupabaseConfig()
+  const cleanKey = String(identity.key || "").trim()
+  const cleanPhone10 = String(identity.phone || "").replace(/\D/g, "").slice(-10)
+  const cleanEmail = String(identity.email || "").trim().toLowerCase()
+  const cleanUid = String(identity.uid || "").trim()
+
+  if (!cleanKey && !cleanPhone10 && !cleanEmail && !cleanUid) {
+    return {
+      ok: false,
+      updatedCount: 0,
+      error: "Authenticated customer identity is required.",
+    }
+  }
+
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 8000)
+  try {
+    const headers = {
+      "Content-Type": "application/json",
+      apikey: sb.key,
+      Authorization: `Bearer ${sb.key}`,
+      Prefer: "return=representation",
+    }
+    const patchBody = JSON.stringify({
+      saved_addresses: [],
+      structured_address: null,
+      address: "",
+      updated_at: new Date().toISOString(),
+    })
+
+    const filters: string[] = []
+    if (cleanUid) {
+      filters.push(`uid=eq.${encodeURIComponent(cleanUid)}`)
+    }
+    if (cleanEmail) {
+      filters.push(`email=eq.${encodeURIComponent(cleanEmail)}`)
+    }
+    if (cleanPhone10.length === 10) {
+      filters.push(`phone_or_key=eq.${encodeURIComponent(cleanPhone10)}`)
+      filters.push(`phone=eq.${encodeURIComponent(cleanPhone10)}`)
+    }
+    if (cleanKey && cleanKey !== cleanPhone10) {
+      filters.push(`phone_or_key=eq.${encodeURIComponent(cleanKey)}`)
+    }
+
+    let updatedCount = 0
+    for (const filter of Array.from(new Set(filters))) {
+      const res = await fetch(`${sb.url}/rest/v1/online_customers?${filter}`, {
+        method: "PATCH",
+        headers,
+        body: patchBody,
+        cache: "no-store",
+        signal: controller.signal,
+      })
+      if (!res.ok) {
+        const errText = await res.text().catch(() => "")
+        return {
+          ok: false,
+          updatedCount,
+          error: errText || `Supabase address clear failed (HTTP ${res.status})`,
+        }
+      }
+      const rows = (await res.json().catch(() => [])) as unknown[]
+      if (Array.isArray(rows)) updatedCount += rows.length
+    }
+
+    return { ok: true, updatedCount }
+  } catch (err) {
+    return {
+      ok: false,
+      updatedCount: 0,
+      error: err instanceof Error ? err.message : "Network error",
+    }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+export async function deleteSupabaseAuthUser(
+  uid: string
+): Promise<{ ok: boolean; error?: string }> {
+  const cleanUid = String(uid || "").trim()
+  if (!cleanUid) return { ok: false, error: "User ID is required." }
+  const serviceKey =
+    cleanEnv(process.env.SUPABASE_SERVICE_ROLE_KEY) ||
+    cleanEnv(process.env.SUPABASE_SECRET_KEY)
+  if (!serviceKey) {
+    return { ok: false, error: "Service role key not configured." }
+  }
+  const sb = getSupabaseConfig()
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 8000)
+  try {
+    const res = await fetch(
+      `${sb.url}/auth/v1/admin/users/${encodeURIComponent(cleanUid)}`,
+      {
+        method: "DELETE",
+        headers: {
+          apikey: serviceKey,
+          Authorization: `Bearer ${serviceKey}`,
+        },
+        cache: "no-store",
+        signal: controller.signal,
+      }
+    )
+    if (!res.ok && res.status !== 404) {
+      const errText = await res.text().catch(() => "")
+      return { ok: false, error: errText || `Auth delete failed (HTTP ${res.status})` }
+    }
+    return { ok: true }
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Network error",
+    }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 // =============================================================================
 // Orders, Transactions & Refunds <-> Firebase online/* + Supabase
 // =============================================================================
@@ -954,13 +1082,32 @@ export async function pullOrdersFromExternalDbs(localData: {
             (row.order_status as ServerOrderRecord["orderStatus"]) ||
             existing?.orderStatus ||
             "PENDING_PAYMENT",
-          customer: existing?.customer || {
-            name: String(addr.name || "Online Customer"),
-            phone: String(addr.phone || ""),
-            address: String(addr.address || ""),
-            addressLabel: addr.addressLabel ? String(addr.addressLabel) : undefined,
-            note: addr.note ? String(addr.note) : undefined,
-          },
+          customer: existing?.customer
+            ? {
+                ...existing.customer,
+                uid:
+                  existing.customer.uid ||
+                  (addr.uid ? String(addr.uid) : undefined),
+                email:
+                  existing.customer.email ||
+                  (addr.email ? String(addr.email) : undefined),
+              }
+            : {
+                name: String(addr.name || "Online Customer"),
+                phone: String(addr.phone || ""),
+                email: addr.email ? String(addr.email) : undefined,
+                uid: addr.uid ? String(addr.uid) : undefined,
+                address: String(addr.address || ""),
+                addressLabel: addr.addressLabel
+                  ? String(addr.addressLabel)
+                  : undefined,
+                structuredAddress:
+                  addr.structuredAddress &&
+                  typeof addr.structuredAddress === "object"
+                    ? (addr.structuredAddress as ServerOrderRecord["customer"]["structuredAddress"])
+                    : undefined,
+                note: addr.note ? String(addr.note) : undefined,
+              },
           refundRecord: existing?.refundRecord ?? null,
         }
         orderMap.set(orderId, mapped)

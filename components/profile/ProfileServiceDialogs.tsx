@@ -48,7 +48,7 @@ export function TrackOrderDialog({
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
-  const { orders } = useApp()
+  const { orders, isAuthenticated } = useApp()
   const [queryId, setQueryId] = useState("")
   const [searching, setSearching] = useState(false)
   const [lookupResult, setLookupResult] = useState<ServerOrderRecord | null>(null)
@@ -138,47 +138,49 @@ export function TrackOrderDialog({
           </div>
         )}
 
-        <div className="space-y-2 pt-1">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-[#252B35]">
-              Recent Orders ({orders.length})
-            </span>
-            <Link
-              href="/orders"
-              onClick={() => onOpenChange(false)}
-              className="text-[11px] font-semibold text-[#173B65] hover:underline"
-            >
-              View All Orders
-            </Link>
-          </div>
-
-          {orders.length === 0 ? (
-            <p className="text-xs text-[#6B7280] bg-[#F3F6F9] rounded-xl p-3">
-              No local orders yet. Enter an Order ID above to look up any order.
-            </p>
-          ) : (
-            <div className="space-y-2">
-              {orders.slice(0, 3).map((order) => (
-                <Link
-                  key={order.orderId}
-                  href="/orders"
-                  onClick={() => onOpenChange(false)}
-                  className="block rounded-xl border border-[#E5E7EB] p-2.5 hover:border-[#173B65] transition text-xs"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-bold text-[#252B35]">{order.orderId}</span>
-                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[#E6F4EF] text-[#087F5B]">
-                      {order.orderStatus.replace(/_/g, " ")}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-[#6B7280] mt-0.5">
-                    {order.items.length} item(s) • ₹{order.finalTotal.toLocaleString()}
-                  </p>
-                </Link>
-              ))}
+        {isAuthenticated && (
+          <div className="space-y-2 pt-1">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-[#252B35]">
+                Recent Orders ({orders.length})
+              </span>
+              <Link
+                href="/orders"
+                onClick={() => onOpenChange(false)}
+                className="text-[11px] font-semibold text-[#173B65] hover:underline"
+              >
+                View All Orders
+              </Link>
             </div>
-          )}
-        </div>
+
+            {orders.length === 0 ? (
+              <p className="text-xs text-[#6B7280] bg-[#F3F6F9] rounded-xl p-3">
+                No orders placed yet. Enter an Order ID above to look up any order.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {orders.slice(0, 3).map((order) => (
+                  <Link
+                    key={order.orderId}
+                    href="/orders"
+                    onClick={() => onOpenChange(false)}
+                    className="block rounded-xl border border-[#E5E7EB] p-2.5 hover:border-[#173B65] transition text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-[#252B35]">{order.orderId}</span>
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[#E6F4EF] text-[#087F5B]">
+                        {order.orderStatus.replace(/_/g, " ")}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[#6B7280] mt-0.5">
+                      {order.items.length} item(s) • ₹{order.finalTotal.toLocaleString()}
+                    </p>
+                  </Link>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </DialogContent>
     </Dialog>
   )

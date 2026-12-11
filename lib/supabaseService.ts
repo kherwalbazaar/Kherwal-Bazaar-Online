@@ -1,4 +1,9 @@
-import { supabase, describeSupabaseError } from "@/lib/supabaseClient"
+import {
+  supabase,
+  describeSupabaseError,
+  getSupabaseAccessToken,
+} from "@/lib/supabaseClient"
+import { getFirebaseIdToken } from "@/lib/firebaseClient"
 import type { SavedAddress, StructuredAddress } from "@/lib/address"
 import type { PaymentAndChargeSettings } from "@/lib/pricing"
 import type { AppLanguage } from "@/lib/profileTranslations"
@@ -36,6 +41,12 @@ export interface CustomerAuthSettings {
   googleSignInEnabled: boolean
   updatedAt: string
 }
+
+/**
+ * Feature gate for Mobile Number / OTP login.
+ * Keep false while Mobile OTP is inactive; set to true to re-enable in a future update.
+ */
+export const MOBILE_OTP_LOGIN_ACTIVE = false
 
 export const DEFAULT_CUSTOMER_AUTH_SETTINGS: CustomerAuthSettings = {
   phoneOtpEnabled: true,
@@ -389,6 +400,9 @@ export async function upsertSupabaseCustomer(
         photo_url: coreExtended.photo_url,
         address: coreExtended.address,
         structured_address: coreExtended.structured_address,
+        ...(Array.isArray(payload.saved_addresses)
+          ? { saved_addresses: payload.saved_addresses }
+          : {}),
         updated_at: coreExtended.updated_at,
       }
       if (payload.uid) {
@@ -563,6 +577,124 @@ export async function persistCustomerProfile(input: {
       : sbRes.error ||
         apiRes.json?.supabaseError ||
         "Could not save profile to Supabase.",
+  }
+}
+
+export async function buildCustomerAuthHeaders(): Promise<Record<string, string> | null> {
+  const [sbToken, fbToken] = await Promise.all([
+    getSupabaseAccessToken(),
+    getFirebaseIdToken(),
+  ])
+  if (!sbToken && !fbToken) return null
+  return {
+    "Content-Type": "application/json",
+    ...(sbToken ? { Authorization: `Bearer ${sbToken}` } : {}),
+    ...(fbToken ? { "x-firebase-token": fbToken } : {}),
+  }
+}
+
+export async function fetchMyOrdersFromServer(): Promise<{
+  ok: boolean
+  orders: unknown[]
+}> {
+  const headers = await buildCustomerAuthHeaders()
+  if (!headers) return { ok: false, orders: [] }
+  try {
+    const res = await fetch("/api/orders?mine=1", {
+      headers,
+      cache: "no-store",
+    })
+    if (!res.ok) return { ok: false, orders: [] }
+    const json = (await res.json().catch(() => null)) as {
+      orders?: unknown[]
+    } | null
+    return {
+      ok: true,
+      orders: Array.isArray(json?.orders) ? json.orders : [],
+    }
+  } catch {
+    return { ok: false, orders: [] }
+  }
+}
+
+export async function clearCustomerAddressesInDb(): Promise<{
+  ok: boolean
+  error?: string
+}> {
+  const headers = await buildCustomerAuthHeaders()
+  if (!headers) {
+    return {
+      ok: false,
+      error: "No active authenticated session found to clear addresses.",
+    }
+  }
+  try {
+    const res = await fetch("/api/customers/account", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ action: "clear_addresses" }),
+    })
+    const json = (await res.json().catch(() => null)) as {
+      ok?: boolean
+      error?: string
+    } | null
+    if (!res.ok || !json?.ok) {
+      return {
+        ok: false,
+        error:
+          json?.error ||
+          `Failed to delete saved addresses from database (HTTP ${res.status}).`,
+      }
+    }
+    return { ok: true }
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : "Network error while clearing saved addresses.",
+    }
+  }
+}
+
+export async function deleteCustomerAccountInDb(): Promise<{
+  ok: boolean
+  error?: string
+}> {
+  const headers = await buildCustomerAuthHeaders()
+  if (!headers) {
+    return {
+      ok: false,
+      error: "No active authenticated session found to delete account.",
+    }
+  }
+  try {
+    const res = await fetch("/api/customers/account", {
+      method: "DELETE",
+      headers,
+    })
+    const json = (await res.json().catch(() => null)) as {
+      ok?: boolean
+      error?: string
+    } | null
+    if (!res.ok || !json?.ok) {
+      return {
+        ok: false,
+        error:
+          json?.error ||
+          `Failed to permanently delete account from database (HTTP ${res.status}).`,
+      }
+    }
+    return { ok: true }
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : "Network error while deleting customer account.",
+    }
   }
 }
 

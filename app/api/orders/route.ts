@@ -1,11 +1,39 @@
 import { NextRequest, NextResponse } from "next/server"
-import { createPendingOrder, listOrders } from "@/lib/server/commerceStore"
+import {
+  createPendingOrder,
+  listCustomerOrders,
+  listOrders,
+} from "@/lib/server/commerceStore"
+import {
+  resolveScopedIdentity,
+  verifyAuthenticatedCustomer,
+} from "@/lib/server/customerAuth"
 
 export const dynamic = "force-dynamic"
 export const revalidate = 0
 
 export async function GET(req: NextRequest) {
   try {
+    const mine = req.nextUrl.searchParams.get("mine") === "1"
+    if (mine) {
+      const auth = await verifyAuthenticatedCustomer(req)
+      if (!auth) {
+        return NextResponse.json(
+          { error: "Unauthorized: Customer login required." },
+          { status: 401 }
+        )
+      }
+      const identity = await resolveScopedIdentity(auth)
+      const orders = await listCustomerOrders(identity)
+      return NextResponse.json(
+        { orders },
+        {
+          status: 200,
+          headers: { "Cache-Control": "no-store" },
+        }
+      )
+    }
+
     const idsParam = req.nextUrl.searchParams.get("ids")
     const filterIds = idsParam
       ? idsParam
@@ -31,12 +59,21 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json()
+    const auth = await verifyAuthenticatedCustomer(req)
     const paymentMode = body?.paymentMode === "COD" ? "COD" : "ONLINE"
     const paymentMethod = String(
       body?.paymentMethod ||
         (paymentMode === "COD" ? "Cash on Delivery" : "UPI / Online Prepaid")
     )
-    const customer = body?.customer || {}
+    const customer = {
+      ...(body?.customer || {}),
+      ...(auth
+        ? {
+            uid: auth.uid,
+            email: auth.email || body?.customer?.email,
+          }
+        : {}),
+    }
 
     if (!String(customer.name || "").trim()) {
       return NextResponse.json(
@@ -57,6 +94,12 @@ export async function POST(req: NextRequest) {
       )
     }
 
+    const resolvedCustomerKey =
+      (typeof body?.customerKey === "string" && body.customerKey.trim()) ||
+      String(customer.phone || "").replace(/\D/g, "").slice(-10) ||
+      auth?.uid ||
+      undefined
+
     const result = await createPendingOrder({
       items: body?.items || [],
       couponCode: body?.couponCode || null,
@@ -65,8 +108,7 @@ export async function POST(req: NextRequest) {
       customer,
       existingPendingOrderId: body?.existingPendingOrderId || null,
       useWallet: Boolean(body?.useWallet),
-      customerKey:
-        typeof body?.customerKey === "string" ? body.customerKey : undefined,
+      customerKey: resolvedCustomerKey,
     })
 
     return NextResponse.json(result, { status: 201 })

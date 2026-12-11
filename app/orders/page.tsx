@@ -9,13 +9,23 @@ import {
   CheckCircle2,
   AlertTriangle,
   Clock,
+  LogIn,
+  Loader2,
+  Sparkles,
 } from "lucide-react"
 import { useApp } from "@/components/AppProvider"
 import MiniHeader from "@/components/MiniHeader"
 import OrderPlacedCard from "@/components/OrderPlacedCard"
 
 export default function OrdersPage() {
-  const { orders, refreshOrders, recordCustomerOrder } = useApp()
+  const {
+    orders,
+    refreshOrders,
+    recordCustomerOrder,
+    isAuthenticated,
+    hydrated,
+    setAuthDialogOpen,
+  } = useApp()
   const [paytmBanner, setPaytmBanner] = useState<{
     status: "success" | "pending" | "failed"
     orderId?: string
@@ -23,11 +33,12 @@ export default function OrdersPage() {
   } | null>(null)
 
   useEffect(() => {
-    refreshOrders()
-  }, [refreshOrders])
+    if (!hydrated || !isAuthenticated) return
+    void refreshOrders()
+  }, [hydrated, isAuthenticated, refreshOrders])
 
   useEffect(() => {
-    if (typeof window === "undefined") return
+    if (typeof window === "undefined" || !hydrated || !isAuthenticated) return
     const params = new URLSearchParams(window.location.search)
     const status = params.get("paytmStatus")
     const orderId = params.get("orderId") || undefined
@@ -47,17 +58,58 @@ export default function OrdersPage() {
           .catch(() => {})
       }
     }
-  }, [recordCustomerOrder])
+  }, [hydrated, isAuthenticated, recordCustomerOrder])
 
   return (
     <div className="max-w-md mx-auto min-h-screen brand-header-bg shadow-xl flex flex-col">
       <MiniHeader
         title="My Orders"
-        subtitle={`${orders.length} ${orders.length === 1 ? "order" : "orders"}`}
+        subtitle={
+          !hydrated
+            ? "Loading..."
+            : isAuthenticated
+              ? `${orders.length} ${orders.length === 1 ? "order" : "orders"}`
+              : "Sign in to view your orders"
+        }
         backHref="/profile"
       />
 
       <div className="flex-1 bg-[#F3F6F9] rounded-t-[28px] px-4 pt-5 pb-28 shadow-[0_-4px_24px_rgba(23,59,101,0.08)] space-y-5">
+        {!hydrated ? (
+          <div className="py-16 flex items-center justify-center">
+            <Loader2 className="w-6 h-6 animate-spin text-[#173B65]" />
+          </div>
+        ) : !isAuthenticated ? (
+          <div className="py-16 text-center space-y-3">
+            <div className="w-16 h-16 mx-auto rounded-full bg-white border border-[#E5E7EB] text-[#173B65] flex items-center justify-center shadow-xs">
+              <PackageCheck className="w-8 h-8" />
+            </div>
+            <h2 className="text-base font-bold text-[#252B35]">
+              Sign in to view your orders
+            </h2>
+            <p className="text-xs text-[#6B7280] max-w-[250px] mx-auto leading-relaxed">
+              Login with your Google account to view your order history and track deliveries.
+            </p>
+            <div className="pt-2 flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => setAuthDialogOpen(true)}
+                className="inline-flex items-center gap-1.5 bg-[#173B65] hover:bg-[#122E50] text-white text-xs font-semibold px-5 py-2.5 rounded-full shadow-sm transition"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                Login / Sign Up
+              </button>
+              <Link
+                href="/bazaar"
+                className="inline-flex items-center gap-1.5 bg-white border border-[#E5E7EB] hover:bg-[#F3F6F9] text-[#173B65] text-xs font-semibold px-5 py-2.5 rounded-full shadow-xs transition"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                Start Shopping
+              </Link>
+            </div>
+          </div>
+        ) : (
+        <>
         {paytmBanner && (
           <div
             className={`rounded-2xl border p-3.5 flex items-start gap-2.5 text-xs ${
@@ -134,6 +186,8 @@ export default function OrdersPage() {
               />
             </div>
           ))
+        )}
+        </>
         )}
       </div>
     </div>

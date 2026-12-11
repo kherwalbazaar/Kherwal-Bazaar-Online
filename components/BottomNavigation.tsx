@@ -47,7 +47,7 @@ export default function BottomNavigation() {
       label: "Wishlist",
       icon: Heart,
       isActive: pathname === "/wishlist",
-      badge: wishlist.length,
+      badge: isAuthenticated ? wishlist.length : 0,
     },
     {
       href: "/bazaar",
@@ -65,7 +65,7 @@ export default function BottomNavigation() {
       label: "Cart",
       icon: ShoppingCart,
       isActive: pathname === "/cart",
-      badge: cartCount,
+      badge: isAuthenticated ? cartCount : 0,
     },
     {
       href: "/profile",

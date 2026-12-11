@@ -61,17 +61,14 @@ export default function HeaderLocationPicker({
   onSelectLocationRef.current = onSelectLocation
 
   useEffect(() => {
+    setSelected(initialLocation)
+  }, [initialLocation])
+
+  useEffect(() => {
     try {
-      const saved = window.localStorage.getItem(STORAGE_KEY)
-      if (saved) {
-        const parsed = JSON.parse(saved) as SavedAddressOption
-        if (parsed?.label) {
-          setSelected(parsed)
-          onSelectLocationRef.current?.(parsed)
-        }
-      }
+      window.localStorage.removeItem(STORAGE_KEY)
     } catch {
-      // Ignore storage read errors
+      // Ignore storage errors
     }
   }, [])
 
@@ -90,11 +87,6 @@ export default function HeaderLocationPicker({
     setSelected(loc)
     setIsOpen(false)
     setStatusNote("")
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(loc))
-    } catch {
-      // Ignore storage write errors
-    }
     onSelectLocationRef.current?.(loc)
   }
 
@@ -179,7 +171,7 @@ export default function HeaderLocationPicker({
 
   const isHeaderVariant = variant === "header"
   const pillClasses = isHeaderVariant
-    ? "inline-flex h-10 max-w-[136px] items-center gap-1 rounded-full bg-white/15 hover:bg-white/25 px-2.5 text-white transition"
+    ? "inline-flex h-10 max-w-[136px] -mr-2 items-center gap-1 rounded-full px-2.5 text-white transition"
     : "inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 shadow-sm"
 
   const recentSavedAddresses = [...savedAddresses].sort(
@@ -222,7 +214,7 @@ export default function HeaderLocationPicker({
           title="Refresh real location"
           className={
             isHeaderVariant
-              ? "inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full hover:bg-white/20"
+              ? "inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full"
               : "ml-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full hover:bg-slate-100"
           }
         >
