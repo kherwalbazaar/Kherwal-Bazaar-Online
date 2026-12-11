@@ -394,7 +394,7 @@ export default function ProfilePage() {
                       className="inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[10px] font-bold text-white shrink-0 bg-[#087F5B]"
                     >
                       <ShieldCheck className="w-3 h-3" />
-                      Synced
+                      Verified
                     </span>
                   ) : (
                     <button

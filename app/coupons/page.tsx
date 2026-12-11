@@ -95,6 +95,7 @@ function CouponCard({
   const value = Number(coupon.value || 0)
   const minOrder = Number(coupon.minOrderAmount || 0)
   const maxDiscount = Number(coupon.maxDiscount || 0)
+  const perCustomerLimit = Number(coupon.perCustomerLimit || 1)
   const offerLabel = getCouponOfferLabel(coupon)
   const primaryValue = isPercent
     ? value.toLocaleString("en-IN")
@@ -102,55 +103,36 @@ function CouponCard({
   const expiryLabel = formatCouponDate(expiresAt)
   const redeemedLabel = formatCouponDate(redeemedAt)
   const latestOrderId = listing.redemptions[0]?.orderId
+
   const normalizedDescription = String(coupon.description || "").trim()
-  const generatedSummary = `Get ${offerLabel} on ${
+  const baseSummary = `Get ${offerLabel} on ${
     minOrder > 0 ? `orders above ₹${minOrder.toLocaleString("en-IN")}` : "your order"
-  }`
-  const compactCopy = (text: string) =>
-    text.toLowerCase().replace(/[^a-z0-9]/g, "")
-  const showDescription =
-    normalizedDescription.length > 0 &&
-    compactCopy(normalizedDescription) !== compactCopy(generatedSummary)
+  }.`
+  const detailLine = normalizedDescription
+    ? normalizedDescription
+    : perCustomerLimit > 0
+      ? `${baseSummary} Limit ${perCustomerLimit}/customer.`
+      : baseSummary
 
   const isAvailable = status === "available"
 
   const panelClass =
     status === "available"
-      ? "from-pink-500 via-rose-500 to-fuchsia-600"
+      ? "from-[#FF4D8D] via-[#E9277D] to-[#C8187D]"
       : status === "used"
         ? "from-[#173B65] via-[#1E4E80] to-[#0F2A4A]"
         : "from-slate-400 via-slate-500 to-slate-600"
-
-  const cardBorderClass =
-    status === "available"
-      ? "border-pink-100"
-      : status === "used"
-        ? "border-blue-100"
-        : "border-slate-200"
-
-  const dashedBorderClass =
-    status === "available"
-      ? "border-pink-300/90"
-      : status === "used"
-        ? "border-blue-200"
-        : "border-slate-300"
 
   const StatusIcon =
     status === "available" ? Sparkles : status === "used" ? CheckCircle2 : XCircle
   const statusLabel =
     status === "available" ? "Active" : status === "used" ? "Used" : "Expired"
-  const statusTextClass =
+  const statusPillClass =
     status === "available"
-      ? "text-emerald-600"
+      ? "border-emerald-200 bg-emerald-50 text-emerald-700"
       : status === "used"
-        ? "text-[#173B65]"
-        : "text-rose-600"
-  const statusBadgeClass =
-    status === "available"
-      ? "bg-emerald-500"
-      : status === "used"
-        ? "bg-[#173B65]"
-        : "bg-rose-500"
+        ? "border-blue-200 bg-blue-50 text-[#173B65]"
+        : "border-rose-200 bg-rose-50 text-rose-600"
 
   const dateLabel =
     status === "used"
@@ -159,12 +141,6 @@ function CouponCard({
         ? "Expired On:"
         : "Expiry Date:"
   const dateValue = status === "used" ? redeemedLabel : expiryLabel
-  const dateToneClass =
-    status === "available"
-      ? "text-rose-600"
-      : status === "used"
-        ? "text-[#173B65]"
-        : "text-rose-600"
 
   const tagline =
     status === "available"
@@ -176,159 +152,131 @@ function CouponCard({
   const canCopy = status !== "expired"
 
   return (
-    <article className="relative w-full">
+    <article className="relative w-full pt-2">
       {isBestOffer && isAvailable && (
-        <div className="absolute -top-3.5 left-4 z-20 flex -rotate-6 items-center gap-1.5 rounded-lg bg-gradient-to-r from-pink-600 to-fuchsia-600 px-3.5 py-1.5 text-sm font-semibold text-white shadow-md">
-          <Sparkles className="h-3.5 w-3.5" />
+        <div className="absolute -top-1 left-3 z-20 flex -rotate-6 items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#FF3B7F] to-[#C8187D] px-3.5 py-1.5 text-xs font-bold text-white shadow-md sm:left-4 sm:text-sm">
+          <Sparkles className="h-3.5 w-3.5 text-amber-200" />
           <span>Best Offer</span>
         </div>
       )}
 
-      <div
-        className={`relative rounded-3xl border bg-white p-2 shadow-lg transition hover:shadow-xl sm:p-4 ${cardBorderClass}`}
-      >
-        <div className={`rounded-2xl border-2 border-dashed p-2 sm:p-4 ${dashedBorderClass}`}>
-          <div className="flex flex-row items-stretch gap-2.5 sm:gap-5">
+      <div className="relative rounded-[26px] border border-slate-200/90 bg-white p-2 shadow-[0_10px_30px_-10px_rgba(15,23,42,0.12)] transition hover:shadow-[0_14px_34px_-10px_rgba(15,23,42,0.16)] sm:p-2.5">
+        <div className="rounded-[20px] border-[1.5px] border-dashed border-slate-300/90 p-2 sm:p-2.5">
+          <div className="flex flex-row items-stretch gap-3 sm:gap-4">
+            {/* Left Pink Scalloped Ticket Stub */}
             <div
-              className={`coupon-scallop-right relative flex w-[88px] shrink-0 flex-col items-center justify-center overflow-hidden rounded-2xl bg-gradient-to-br p-2.5 text-center text-white shadow-inner sm:w-36 sm:p-5 md:w-44 lg:w-48 ${panelClass}`}
+              className={`coupon-scallop-right relative flex w-[30%] shrink-0 flex-col items-center justify-between overflow-hidden rounded-2xl bg-gradient-to-br px-2 py-4 text-center text-white sm:w-52 sm:px-4 sm:py-6 md:w-56 ${panelClass}`}
             >
-              <div className="pointer-events-none absolute -left-8 -top-8 h-20 w-20 rounded-full bg-white/15 blur-xl sm:h-28 sm:w-28" />
+              {/* Soft Bokeh Light Circles */}
+              <div className="pointer-events-none absolute -left-4 top-2 h-14 w-14 rounded-full bg-white/15 blur-[1px] sm:h-20 sm:w-20" />
+              <div className="pointer-events-none absolute right-3 top-6 h-8 w-8 rounded-full bg-white/10 blur-[1px] sm:h-12 sm:w-12" />
+              <div className="pointer-events-none absolute -bottom-5 left-2 h-16 w-16 rounded-full bg-white/15 blur-[1px] sm:h-24 sm:w-24" />
+              <div className="pointer-events-none absolute bottom-8 right-4 h-7 w-7 rounded-full bg-white/10 blur-[1px] sm:h-10 sm:w-10" />
 
-              <div className="relative z-10 flex items-start font-black leading-none">
-                <span
-                  className={`tracking-tight ${
-                    primaryValue.length > 3
-                      ? "text-2xl sm:text-4xl"
-                      : "text-3xl sm:text-6xl"
-                  }`}
-                >
-                  {primaryValue}
-                </span>
-                {isPercent && (
-                  <span className="ml-0.5 mt-0.5 text-base sm:mt-1 sm:text-3xl">
-                    %
+              <div className="relative z-10 flex flex-1 flex-col items-center justify-center">
+                <div className="flex items-baseline font-black leading-none tracking-tight">
+                  <span
+                    className={
+                      primaryValue.length > 3
+                        ? "text-2xl sm:text-4xl"
+                        : "text-4xl sm:text-[54px]"
+                    }
+                  >
+                    {primaryValue}
                   </span>
-                )}
-              </div>
-
-              <div className="relative z-10 mt-1 text-xl font-black tracking-wide text-yellow-300 drop-shadow-sm sm:text-4xl">
-                OFF
-              </div>
-
-              <div className="relative z-10 mt-1.5 flex flex-col items-center sm:mt-2">
-                <span className="block h-1 w-10 -rotate-3 rounded-full bg-yellow-300 sm:w-16" />
-                <div className="mt-1.5 flex items-center gap-1.5 text-white sm:mt-2">
-                  <span className="hidden flex-col gap-1 sm:flex">
-                    <span className="h-0.5 w-3 rounded bg-white/80" />
-                    <span className="h-0.5 w-4 rounded bg-white/80" />
-                  </span>
-                  <ShoppingBag
-                    className="h-5 w-5 sm:h-7 sm:w-7"
-                    strokeWidth={1.8}
-                  />
+                  {isPercent && (
+                    <span className="ml-0.5 text-2xl sm:text-4xl">%</span>
+                  )}
                 </div>
+
+                <div className="mt-1 text-xl font-black tracking-wider text-[#FACC15] sm:text-3xl">
+                  OFF
+                </div>
+
+                <span className="mt-1.5 block h-1 w-12 -rotate-3 rounded-full bg-[#FACC15] sm:w-20" />
+              </div>
+
+              <div className="relative z-10 mt-3 flex items-center justify-center text-white">
+                <ShoppingBag className="h-6 w-6 fill-white text-white sm:h-7 sm:w-7" />
               </div>
             </div>
 
-            <div className="flex flex-1 flex-col justify-between py-0.5 sm:py-1">
-              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-4">
-                <div className="relative inline-flex shrink-0 items-center justify-center self-start rounded-xl bg-sky-100/90 px-2.5 py-1.5 sm:rounded-2xl sm:px-5 sm:py-2.5">
-                  <span className="mr-2.5 hidden flex-col gap-1.5 sm:flex">
-                    <span className="h-0.5 w-3 -rotate-12 rounded bg-sky-400" />
-                    <span className="h-0.5 w-3 rotate-12 rounded bg-sky-400" />
-                  </span>
-                  <span className="select-all text-base font-black tracking-wide text-blue-950 sm:text-2xl sm:tracking-wider">
+            {/* Right Coupon Content */}
+            <div className="flex min-w-0 flex-1 flex-col justify-between py-0.5 sm:py-1">
+              <div>
+                {/* Code Pill */}
+                <div className="inline-flex items-center justify-center rounded-full border border-[#CBE2FA] bg-[#E8F3FE] px-3.5 py-1 sm:px-5 sm:py-1.5">
+                  <span className="select-all text-sm font-extrabold tracking-[0.14em] text-[#112A46] sm:text-xl">
                     {coupon.code}
-                  </span>
-                  <span className="ml-2.5 hidden flex-col gap-1.5 sm:flex">
-                    <span className="h-0.5 w-3 rotate-12 rounded bg-blue-500" />
-                    <span className="h-0.5 w-3 -rotate-12 rounded bg-blue-500" />
                   </span>
                 </div>
 
-                <div className="text-slate-800">
-                  <p className="text-xs font-semibold leading-snug sm:text-lg">
-                    Get{" "}
-                    <span className="font-extrabold italic text-slate-900">
-                      {offerLabel}
-                    </span>{" "}
-                    {minOrder > 0 ? "on orders above" : "on your order"}
+                {/* Offer Title & Cap */}
+                <div className="mt-2.5 text-slate-900 sm:mt-3">
+                  <p className="text-sm font-extrabold leading-snug text-[#111827] sm:text-lg">
+                    Get {offerLabel}{" "}
+                    {minOrder > 0
+                      ? `on orders above ₹${minOrder.toLocaleString("en-IN")}`
+                      : "on your order"}
                   </p>
-                  {minOrder > 0 && (
-                    <p className="text-[11px] font-bold text-slate-800 sm:text-base">
-                      <span className="text-base font-black text-rose-600 sm:text-2xl">
-                        ₹{minOrder.toLocaleString("en-IN")}
-                      </span>
-                      {isPercent && maxDiscount > 0 && (
-                        <span className="ml-1 font-semibold text-slate-700">
-                          (Max ₹{maxDiscount.toLocaleString("en-IN")} OFF)
-                        </span>
-                      )}
-                    </p>
-                  )}
-                  {minOrder <= 0 && isPercent && maxDiscount > 0 && (
-                    <p className="text-[11px] font-semibold text-slate-700 sm:text-base">
+
+                  {isPercent && maxDiscount > 0 && (
+                    <p className="mt-0.5 text-xs font-medium text-slate-600 sm:text-base">
                       (Max ₹{maxDiscount.toLocaleString("en-IN")} OFF)
                     </p>
                   )}
-                  {showDescription && (
-                    <p className="mt-1 text-[11px] leading-relaxed text-slate-500 sm:text-xs">
-                      {normalizedDescription}
-                    </p>
-                  )}
+
+                  <p className="mt-1.5 text-[11px] leading-relaxed text-slate-500 sm:text-xs">
+                    {detailLine}
+                  </p>
                 </div>
               </div>
 
-              <hr className="my-2 border-slate-200 sm:my-3" />
+              <hr className="my-2.5 border-slate-200/80 sm:my-3" />
 
-              <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3">
-                <div className="flex items-center gap-2 sm:gap-2.5">
-                  <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-blue-50 text-blue-600 sm:h-8 sm:w-8">
-                    <Calendar className="h-4 w-4 sm:h-5 sm:w-5" />
+              {/* Expiry Row & Active Pill */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-blue-200 bg-[#EFF6FF] text-[#2563EB] sm:h-8 sm:w-8">
+                    <Calendar className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                   </span>
-                  <div className="leading-tight">
-                    <div className="text-[10px] font-medium text-slate-500 sm:text-xs">
-                      {dateLabel}
-                    </div>
-                    <div className={`text-xs font-bold sm:text-base ${dateToneClass}`}>
+                  <div className="text-xs sm:text-sm">
+                    <span className="font-semibold text-slate-700">{dateLabel} </span>
+                    <span className="font-bold text-[#111827]">
                       {dateValue || "No expiry"}
-                    </div>
+                    </span>
                   </div>
                 </div>
 
-                {status === "used" && latestOrderId && (
-                  <span className="rounded-full bg-[#EEF3F8] px-2.5 py-1 text-[10px] font-semibold text-[#173B65]">
-                    Order #{latestOrderId}
-                  </span>
-                )}
-
-                {isAvailable &&
-                  Number(coupon.perCustomerLimit || 1) > 1 &&
-                  listing.remainingForCustomer != null && (
-                    <span className="rounded-full bg-[#FEF3C7] px-2.5 py-1 text-[10px] font-semibold text-[#92400E]">
-                      {listing.remainingForCustomer} of {coupon.perCustomerLimit} uses
-                      left
+                <div className="flex items-center gap-2">
+                  {status === "used" && latestOrderId && (
+                    <span className="rounded-full bg-[#EEF3F8] px-2.5 py-1 text-[10px] font-semibold text-[#173B65]">
+                      Order #{latestOrderId}
                     </span>
                   )}
 
-                <div className="hidden h-7 w-px bg-slate-200 sm:block" />
+                  {isAvailable &&
+                    perCustomerLimit > 1 &&
+                    listing.remainingForCustomer != null && (
+                      <span className="rounded-full bg-amber-50 px-2.5 py-1 text-[10px] font-semibold text-amber-800 border border-amber-200">
+                        {listing.remainingForCustomer}/{perCustomerLimit} left
+                      </span>
+                    )}
 
-                <div
-                  className={`flex items-center gap-1.5 text-xs font-bold sm:text-base ${statusTextClass}`}
-                >
                   <span
-                    className={`flex h-5 w-5 items-center justify-center rounded-full text-xs text-white sm:h-6 sm:w-6 ${statusBadgeClass}`}
+                    className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-semibold ${statusPillClass}`}
                   >
-                    <StatusIcon className="h-3 w-3 sm:h-3.5 sm:w-3.5" />
+                    <StatusIcon className="h-3.5 w-3.5" />
+                    <span>{statusLabel}</span>
                   </span>
-                  <span>{statusLabel}</span>
                 </div>
               </div>
 
-              <div className="mt-3 flex flex-col items-stretch justify-between gap-2 sm:mt-4 sm:flex-row sm:items-center sm:gap-3">
-                <div className="flex flex-1 items-center gap-2 rounded-xl border border-sky-100 bg-sky-50 px-3 py-2 sm:gap-2.5 sm:px-4 sm:py-2.5">
-                  <Gift className="h-4 w-4 shrink-0 text-sky-600 sm:h-5 sm:w-5" />
-                  <span className="text-xs font-extrabold italic text-slate-900 sm:text-base">
+              {/* Bottom Tagline Box & Copy Code Button */}
+              <div className="mt-2.5 flex flex-col items-stretch gap-2 sm:mt-3 sm:flex-row sm:items-center sm:gap-3">
+                <div className="flex flex-1 items-center gap-2 rounded-xl bg-[#EEF6FF] px-3 py-2 sm:px-3.5 sm:py-2.5">
+                  <Gift className="h-4 w-4 shrink-0 text-[#2563EB]" />
+                  <span className="text-xs font-bold italic text-[#1E293B] sm:text-sm">
                     {tagline}
                   </span>
                 </div>
@@ -338,18 +286,18 @@ function CouponCard({
                   onClick={() => onCopy(coupon.code)}
                   disabled={!canCopy}
                   aria-label={`Copy coupon code ${coupon.code}`}
-                  className={`inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold text-white shadow-md transition active:scale-[0.98] sm:px-5 sm:py-3 sm:text-base ${
+                  className={`inline-flex shrink-0 items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-bold text-white shadow-sm transition active:scale-[0.98] sm:px-5 sm:py-2.5 sm:text-sm ${
                     canCopy
                       ? copied
-                        ? "bg-emerald-600 shadow-emerald-600/25 hover:bg-emerald-700"
-                        : "bg-gradient-to-r from-blue-600 to-blue-700 shadow-blue-600/25 hover:from-blue-700 hover:to-blue-800"
+                        ? "bg-emerald-600 hover:bg-emerald-700"
+                        : "bg-[#2563EB] hover:bg-[#1D4ED8]"
                       : "cursor-not-allowed bg-slate-300 text-slate-600 shadow-none"
                   }`}
                 >
                   {copied ? (
-                    <Check className="h-5 w-5" />
+                    <Check className="h-4 w-4" />
                   ) : (
-                    <Copy className="h-5 w-5" />
+                    <Copy className="h-4 w-4" />
                   )}
                   <span>{copied ? "Copied!" : canCopy ? "Copy Code" : "Expired"}</span>
                 </button>

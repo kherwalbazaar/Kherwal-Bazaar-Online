@@ -17,6 +17,8 @@
     "allowPartialCodCollection": false,
     "prepaidEnabled": true,
     "prepaidAdvancePercentage": 100,
+    "paytmEnabled": true,
+    "manualUpiFallbackEnabled": true,
     "coupons": [
       {
         "code": "SAVE10",
@@ -64,9 +66,7 @@
       "cancellationFeePercent": 0,
       "policyNote": "Refundable per store cancellation policy."
     },
-    "updatedAt": "2026-12-10T09:00:00.000Z",
-    "paytmEnabled": true,
-    "manualUpiFallbackEnabled": true
+    "updatedAt": "2026-12-10T09:00:00.000Z"
   },
   "orders": [
     {
@@ -179,6 +179,43 @@
     }
   ],
   "refunds": [],
-  "customers": [],
+  "customers": [
+    {
+      "key": "9337496142",
+      "name": "Hopon Babu2",
+      "phone": "9337496142",
+      "email": "jumidfashion2019@gmail.com",
+      "authProvider": "google",
+      "address": "simagadia, Sagesahi, Khunta, Mayurbhanj, Odisha, PIN 757104, India",
+      "walletBalance": 0,
+      "walletTransactions": [],
+      "createdAt": "2026-12-11T09:39:23.802Z",
+      "updatedAt": "2026-12-11T09:39:23.802Z"
+    },
+    {
+      "key": "9583252256",
+      "name": "Kherwal Bazaar",
+      "phone": "9583252256",
+      "address": "Bahanada, Khunta, Mayurbhanj, Odisha, PIN 757104, India",
+      "savedAddresses": [],
+      "garmentSizes": {},
+      "refundPreference": {},
+      "appLanguage": "en",
+      "notificationPrefs": {
+        "orderUpdates": true,
+        "offersAndPromos": true
+      },
+      "walletBalance": 0,
+      "walletTransactions": [],
+      "blocked": false,
+      "blockedAt": null,
+      "khataCustomerId": "-P6YWJVo98R-rQdT8uHH",
+      "orderCount": 1,
+      "totalSpent": 0,
+      "lastOrderAt": "2026-12-04T12:35:59.775+00:00",
+      "createdAt": "2026-12-04T12:35:59.775+00:00",
+      "updatedAt": "2026-12-10T13:57:07.264+00:00"
+    }
+  ],
   "processedWebhookIds": []
 }

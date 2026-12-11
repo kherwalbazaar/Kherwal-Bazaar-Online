@@ -7,12 +7,14 @@ import {
 
 const DEFAULT_SUPABASE_URL = "https://fwzdgblpujqddqdlhpdr.supabase.co"
 const DEFAULT_SUPABASE_ANON_KEY =
-  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZ3emRnYmxwdWpxZGRxZGxocGRyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTY0NzQwODEsImV4cCI6MjExMjA1MDA4MX0.dRcRSBCyp7MmV7qxBa3ruCo2w8aPtPbOU_smbmyZtGo"
+  "sb_publishable_LsC3BfQJTZ0Ul4apZq-eQw_diJVu6Cl"
 
 const cleanEnv = (val?: string): string =>
   (val || "").trim().replace(/^["']|["']$/g, "").trim()
 
-const envUrl = cleanEnv(process.env.NEXT_PUBLIC_SUPABASE_URL)
+const envUrl =
+  cleanEnv(process.env.NEXT_PUBLIC_SUPABASE_URL) ||
+  cleanEnv(process.env.SUPABASE_URL)
 const envKey =
   cleanEnv(process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY) ||
   cleanEnv(process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY)

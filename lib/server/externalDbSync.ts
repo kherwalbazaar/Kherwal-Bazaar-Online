@@ -13,27 +13,27 @@ import type {
 const DEFAULT_RTDB_URL = "https://aia-store-40131-default-rtdb.firebaseio.com"
 const DEFAULT_SUPABASE_URL = "https://fwzdgblpujqddqdlhpdr.supabase.co"
 const DEFAULT_SUPABASE_ANON_KEY =
-  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZ3emRnYmxwdWpxZGRxZGxocGRyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTY0NzQwODEsImV4cCI6MjExMjA1MDA4MX0.dRcRSBCyp7MmV7qxBa3ruCo2w8aPtPbOU_smbmyZtGo"
+  "sb_publishable_LsC3BfQJTZ0Ul4apZq-eQw_diJVu6Cl"
+
+function cleanEnv(val?: string): string {
+  return (val || "").trim().replace(/^["']|["']$/g, "").trim()
+}
 
 function getRtdbUrl(): string {
   return (
-    process.env.NEXT_PUBLIC_FIREBASE_DATABASE_URL ||
-    DEFAULT_RTDB_URL
+    cleanEnv(process.env.NEXT_PUBLIC_FIREBASE_DATABASE_URL) || DEFAULT_RTDB_URL
   ).replace(/\/+$/, "")
 }
 
 function getSupabaseConfig(): { url: string; key: string } {
-  const envUrl = (
-    process.env.SUPABASE_URL ||
-    process.env.NEXT_PUBLIC_SUPABASE_URL ||
-    ""
-  ).trim()
-  const envKey = (
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
-    ""
-  ).trim()
+  const envUrl =
+    cleanEnv(process.env.NEXT_PUBLIC_SUPABASE_URL) ||
+    cleanEnv(process.env.SUPABASE_URL)
+  const envKey =
+    cleanEnv(process.env.SUPABASE_SERVICE_ROLE_KEY) ||
+    cleanEnv(process.env.SUPABASE_SECRET_KEY) ||
+    cleanEnv(process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY) ||
+    cleanEnv(process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY)
 
   const url = (envUrl || DEFAULT_SUPABASE_URL).replace(/\/+$/, "")
   const key = envKey || DEFAULT_SUPABASE_ANON_KEY
