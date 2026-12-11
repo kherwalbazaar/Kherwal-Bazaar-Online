@@ -21,43 +21,72 @@
     "manualUpiFallbackEnabled": true,
     "coupons": [
       {
+        "id": "CPN-SAVE10",
         "code": "SAVE10",
         "type": "PERCENT",
         "value": 10,
-        "maxDiscount": 100,
         "minOrderAmount": 499,
+        "maxDiscount": 100,
+        "startDate": null,
+        "expiresAt": "2026-12-31",
+        "usageLimit": null,
+        "perCustomerLimit": 1,
+        "usedCount": 0,
         "active": true,
         "description": "Get 10% OFF on orders above ₹499",
-        "expiresAt": "2026-12-31"
+        "createdAt": "2026-12-11T08:14:32.56667+00:00",
+        "updatedAt": "2026-12-11T08:14:32.56667+00:00"
       },
       {
+        "id": "CPN-WELCOME50",
         "code": "WELCOME50",
         "type": "FLAT",
         "value": 50,
         "minOrderAmount": 499,
+        "maxDiscount": null,
+        "startDate": null,
+        "expiresAt": "2027-01-31",
+        "usageLimit": null,
+        "perCustomerLimit": 1,
+        "usedCount": 0,
         "active": true,
         "description": "Get ₹50 OFF on orders above ₹499",
-        "expiresAt": "2027-01-31"
+        "createdAt": "2026-12-11T08:14:32.56667+00:00",
+        "updatedAt": "2026-12-11T08:14:32.56667+00:00"
       },
       {
+        "id": "CPN-SAVE15",
         "code": "SAVE15",
         "type": "PERCENT",
         "value": 15,
-        "maxDiscount": 200,
         "minOrderAmount": 999,
+        "maxDiscount": 200,
+        "startDate": null,
+        "expiresAt": "2027-02-28",
+        "usageLimit": null,
+        "perCustomerLimit": 1,
+        "usedCount": 0,
         "active": true,
         "description": "Get 15% OFF on orders above ₹999",
-        "expiresAt": "2027-02-28"
+        "createdAt": "2026-12-11T08:14:32.56667+00:00",
+        "updatedAt": "2026-12-11T08:14:32.56667+00:00"
       },
       {
+        "id": "CPN-FESTIVE20",
         "code": "FESTIVE20",
         "type": "PERCENT",
         "value": 20,
-        "maxDiscount": 300,
         "minOrderAmount": 1499,
+        "maxDiscount": 300,
+        "startDate": null,
+        "expiresAt": "2027-03-31",
+        "usageLimit": null,
+        "perCustomerLimit": 1,
+        "usedCount": 0,
         "active": true,
         "description": "Get 20% OFF on orders above ₹1,499",
-        "expiresAt": "2027-03-31"
+        "createdAt": "2026-12-11T08:14:32.56667+00:00",
+        "updatedAt": "2026-12-11T08:14:32.56667+00:00"
       }
     ],
     "refundPolicy": {
@@ -66,7 +95,7 @@
       "cancellationFeePercent": 0,
       "policyNote": "Refundable per store cancellation policy."
     },
-    "updatedAt": "2026-12-10T09:00:00.000Z"
+    "updatedAt": "2026-12-11T08:14:32.56667+00:00"
   },
   "orders": [
     {
